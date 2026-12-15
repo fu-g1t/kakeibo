@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="家計簿">
+  <meta name="format-detection" content="telephone=no">
+  <title>家計簿</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- ホーム -->
+  <section class="view" id="view-home" data-tab="home">
+    <header class="topbar">
+      <button class="icon-btn" data-month="-1" aria-label="前の月">‹</button>
+      <h1 class="month-label" id="home-month"></h1>
+      <button class="icon-btn" data-month="1" aria-label="次の月">›</button>
+    </header>
+    <div class="hero">
+      <div class="hero-label">この月の支出</div>
+      <div class="hero-value" id="home-total">¥0</div>
+    </div>
+    <div class="actions">
+      <button class="big-btn primary" id="btn-scan"><span class="big-ico" aria-hidden="true">📷</span>レシートを撮る</button>
+      <button class="big-btn" id="btn-manual"><span class="big-ico" aria-hidden="true">✏️</span>手入力</button>
+    </div>
+    <button class="link-btn" id="btn-pick">写真から選ぶ</button>
+    <div id="home-list" class="list"></div>
+  </section>
+
+  <!-- 集計 -->
+  <section class="view" id="view-summary" data-tab="summary" hidden>
+    <header class="topbar">
+      <button class="icon-btn" data-month="-1" aria-label="前の月">‹</button>
+      <h1 class="month-label" id="sum-month"></h1>
+      <button class="icon-btn" data-month="1" aria-label="次の月">›</button>
+    </header>
+    <div class="hero">
+      <div class="hero-label">合計</div>
+      <div class="hero-value" id="sum-total">¥0</div>
+      <div class="hero-sub" id="sum-count"></div>
+    </div>
+    <div class="card">
+      <h2 class="card-title">カテゴリ別</h2>
+      <div id="sum-bars" class="bars" role="list"></div>
+    </div>
+    <div id="sum-detail"></div>
+  </section>
+
+  <!-- 定期支出 -->
+  <section class="view" id="view-recurring" data-tab="recurring" hidden>
+    <header class="topbar">
+      <h1>定期支出</h1>
+      <button class="text-btn" id="btn-add-recurring">＋ 追加</button>
+    </header>
+    <p class="note">支払日が来ると、その日にアプリを開いたとき支出として自動で入ります。開かなかった日の分も、次に開いたときにまとめて入ります。</p>
+    <div class="hero small">
+      <div class="hero-label">毎月の合計</div>
+      <div class="hero-value" id="rec-total">¥0</div>
+    </div>
+    <div id="rec-list" class="list"></div>
+  </section>
+
+  <!-- 設定 -->
+  <section class="view" id="view-settings" data-tab="settings" hidden>
+    <header class="topbar"><h1>設定</h1></header>
+    <div class="card">
+      <h2 class="card-title">カテゴリ</h2>
+      <div id="cat-list"></div>
+      <form id="cat-add" class="row-form">
+        <input type="text" id="cat-new" placeholder="新しいカテゴリ名" maxlength="20" required>
+        <button class="text-btn" type="submit">追加</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2 class="card-title">データの保存と復元</h2>
+      <p class="note">データはこのiPhoneのブラウザ内にだけあります。消えたときのために、ときどき書き出して「ファイル」アプリ（iCloud Drive）に保存してください。</p>
+      <p class="note strong" id="last-export"></p>
+      <div class="btn-col">
+        <button class="wide-btn" id="btn-export">書き出す（復元用 JSON）</button>
+        <button class="wide-btn" id="btn-export-csv">表計算用に書き出す（CSV）</button>
+        <button class="wide-btn" id="btn-import">ファイルから読み込む</button>
+      </div>
+      <p class="note" id="persist-note"></p>
+    </div>
+    <p class="note center">家計簿 v<span id="app-version"></span> ・ レシート読み取りは <a href="vendor/tesseract/LICENSE">Tesseract.js</a> を使い、iPhoneの中だけで行います。画像は保存しません。</p>
+  </section>
+
+  <nav class="tabbar" aria-label="画面の切り替え">
+    <button data-go="home" class="active"><span aria-hidden="true">🏠</span>ホーム</button>
+    <button data-go="summary"><span aria-hidden="true">📊</span>集計</button>
+    <button data-go="recurring"><span aria-hidden="true">🔁</span>定期支出</button>
+    <button data-go="settings"><span aria-hidden="true">⚙️</span>設定</button>
+  </nav>
+
+  <!-- 支出の入力・確認フォーム -->
+  <div class="sheet-backdrop" id="expense-sheet" hidden>
+    <form class="sheet" id="expense-form" autocomplete="off">
+      <div class="sheet-head">
+        <button type="button" class="text-btn" data-close>キャンセル</button>
+        <h2 id="expense-title">支出を入力</h2>
+        <button type="submit" class="text-btn bold">保存</button>
+      </div>
+      <p class="ocr-note" id="ocr-note" hidden></p>
+      <label class="field" id="f-amount-wrap">
+        <span>金額（円）</span>
+        <input type="text" inputmode="numeric" pattern="[0-9,]*" id="f-amount" required placeholder="0">
+      </label>
+      <label class="field" id="f-date-wrap">
+        <span>日付</span>
+        <input type="date" id="f-date" required>
+      </label>
+      <label class="field" id="f-store-wrap">
+        <span>店名</span>
+        <input type="text" id="f-store" maxlength="40" placeholder="（任意）">
+      </label>
+      <div class="field">
+        <span>カテゴリ</span>
+        <div class="chips" id="f-cats" role="radiogroup" aria-label="カテゴリ"></div>
+      </div>
+      <label class="field">
+        <span>メモ</span>
+        <input type="text" id="f-memo" maxlength="80" placeholder="（任意）">
+      </label>
+      <button type="button" class="danger-btn" id="f-delete" hidden>この支出を削除</button>
+    </form>
+  </div>
+
+  <!-- 定期支出の登録 -->
+  <div class="sheet-backdrop" id="recurring-sheet" hidden>
+    <form class="sheet" id="recurring-form" autocomplete="off">
+      <div class="sheet-head">
+        <button type="button" class="text-btn" data-close>キャンセル</button>
+        <h2 id="recurring-title">定期支出を登録</h2>
+        <button type="submit" class="text-btn bold">保存</button>
+      </div>
+      <label class="field"><span>名前</span><input type="text" id="r-name" required maxlength="30" placeholder="例：家賃、電気代"></label>
+      <label class="field"><span>毎月の金額（円）</span><input type="text" inputmode="numeric" pattern="[0-9,]*" id="r-amount" required placeholder="0"></label>
+      <label class="field"><span>毎月の支払日</span>
+        <select id="r-day"></select>
+      </label>
+      <div class="field">
+        <span>カテゴリ</span>
+        <div class="chips" id="r-cats" role="radiogroup" aria-label="カテゴリ"></div>
+      </div>
+      <label class="field"><span>開始日</span><input type="date" id="r-start" required></label>
+      <label class="field"><span>終了日（任意）</span><input type="date" id="r-end"></label>
+      <p class="note">開始日を過去にすると、その日から今日までの分もまとめて入ります。金額を変えると、これから入る分だけが新しい金額になります。</p>
+      <button type="button" class="danger-btn" id="r-delete" hidden>この定期支出をやめる</button>
+    </form>
+  </div>
+
+  <!-- 読み取り中 -->
+  <div class="overlay" id="scan-overlay" hidden>
+    <div class="overlay-box">
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="scan-status">読み取り中…</p>
+      <div class="progress"><div id="scan-progress"></div></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <input type="file" id="file-camera" accept="image/*" capture="environment" hidden>
+  <input type="file" id="file-photo" accept="image/*" hidden>
+  <input type="file" id="file-import" accept="application/json,.json" hidden>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

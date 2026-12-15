@@ -1,0 +1,621 @@
+import * as db from './db.js';
+import { parseReceipt } from './receipt.js';
+import { dueEntries, nextPayDate, ymd } from './recurring.js';
+
+export const APP_VERSION = '1.0.0';
+
+const DEFAULT_CATEGORIES = ['食費', '日用品', '交通', '住居', '通信', '娯楽', 'その他'];
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const yen = (n) => `¥${Math.round(n).toLocaleString('ja-JP')}`;
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`);
+const todayStr = () => ymd(new Date());
+const pad = (n) => String(n).padStart(2, '0');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
+
+const state = {
+  tab: 'home',
+  year: new Date().getFullYear(),
+  month: new Date().getMonth() + 1,
+  categories: [],
+  selectedCat: null, // 集計画面で選んだカテゴリ
+};
+
+// ---------- 共通 ----------
+
+function catName(id) {
+  const c = state.categories.find((x) => x.id === id);
+  return c ? c.name : '（削除済み）';
+}
+
+function parseAmount(s) {
+  const n = parseInt(String(s).replace(/[^\d]/g, ''), 10);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 3000);
+}
+
+function monthRange() {
+  const from = `${state.year}-${pad(state.month)}-01`;
+  const to = `${state.year}-${pad(state.month)}-31`;
+  return [from, to];
+}
+
+async function loadCategories() {
+  let cats = await db.getAll('categories');
+  if (!cats.length) {
+    cats = DEFAULT_CATEGORIES.map((name, i) => ({ id: uid(), name, order: i }));
+    await db.putMany('categories', cats);
+  }
+  state.categories = cats.sort((a, b) => a.order - b.order);
+}
+
+function renderChips(container, selectedId) {
+  container.innerHTML = state.categories
+    .map((c) => `<button type="button" class="chip" role="radio" aria-checked="${c.id === selectedId}" data-id="${c.id}">${esc(c.name)}</button>`)
+    .join('');
+}
+
+function chipValue(container) {
+  const el = $('.chip[aria-checked="true"]', container);
+  return el ? el.dataset.id : null;
+}
+
+document.addEventListener('click', (e) => {
+  const chip = e.target.closest('.chip');
+  if (!chip) return;
+  $$('.chip', chip.parentElement).forEach((c) => c.setAttribute('aria-checked', String(c === chip)));
+});
+
+// ---------- タブと月の切り替え ----------
+
+function go(tab) {
+  state.tab = tab;
+  $$('.view').forEach((v) => { v.hidden = v.dataset.tab !== tab; });
+  $$('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.go === tab));
+  window.scrollTo(0, 0);
+  render();
+}
+
+$$('.tabbar button').forEach((b) => b.addEventListener('click', () => go(b.dataset.go)));
+
+$$('[data-month]').forEach((b) =>
+  b.addEventListener('click', () => {
+    state.month += Number(b.dataset.month);
+    if (state.month < 1) { state.month = 12; state.year--; }
+    if (state.month > 12) { state.month = 1; state.year++; }
+    state.selectedCat = null;
+    render();
+  })
+);
+
+function render() {
+  if (state.tab === 'home') return renderHome();
+  if (state.tab === 'summary') return renderSummary();
+  if (state.tab === 'recurring') return renderRecurring();
+  if (state.tab === 'settings') return renderSettings();
+}
+
+// ---------- ホーム ----------
+
+function sortExpenses(list) {
+  return list.sort((a, b) => (a.date === b.date ? (b.createdAt || '').localeCompare(a.createdAt || '') : b.date.localeCompare(a.date)));
+}
+
+function itemHtml(x) {
+  const title = x.store || catName(x.category);
+  const sub = [x.store ? catName(x.category) : null, x.memo].filter(Boolean).join(' ・ ');
+  const badge = x.source === 'recurring' ? '<span class="badge">定期</span>' : x.source === 'receipt' ? '<span class="badge">レシート</span>' : '';
+  return `<button class="item" data-edit="${x.id}">
+    <div class="item-main"><div class="item-title">${esc(title)}${badge}</div>${sub ? `<div class="item-sub">${esc(sub)}</div>` : ''}</div>
+    <div class="item-amount">${yen(x.amount)}</div>
+  </button>`;
+}
+
+function groupedListHtml(list) {
+  if (!list.length) return '<p class="empty">この月の支出はまだありません。</p>';
+  const days = new Map();
+  for (const x of list) {
+    if (!days.has(x.date)) days.set(x.date, []);
+    days.get(x.date).push(x);
+  }
+  let html = '';
+  for (const [date, items] of days) {
+    const d = new Date(date + 'T00:00:00');
+    const sum = items.reduce((s, x) => s + x.amount, 0);
+    html += `<div class="day-head"><span>${d.getMonth() + 1}月${d.getDate()}日（${WEEK[d.getDay()]}）</span><span>${yen(sum)}</span></div>`;
+    html += `<div class="group">${items.map(itemHtml).join('')}</div>`;
+  }
+  return html;
+}
+
+async function monthExpenses() {
+  const [from, to] = monthRange();
+  return sortExpenses(await db.expensesBetween(from, to));
+}
+
+async function renderHome() {
+  const list = await monthExpenses();
+  $('#home-month').textContent = `${state.year}年${state.month}月`;
+  $('#home-total').textContent = yen(list.reduce((s, x) => s + x.amount, 0));
+  $('#home-list').innerHTML = groupedListHtml(list);
+}
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-edit]');
+  if (!b) return;
+  const x = await db.get('expenses', b.dataset.edit);
+  if (x) openExpense(x);
+});
+
+// ---------- 集計 ----------
+
+async function renderSummary() {
+  const list = await monthExpenses();
+  const total = list.reduce((s, x) => s + x.amount, 0);
+  $('#sum-month').textContent = `${state.year}年${state.month}月`;
+  $('#sum-total').textContent = yen(total);
+  $('#sum-count').textContent = `${list.length}件`;
+
+  const by = new Map();
+  for (const x of list) by.set(x.category, (by.get(x.category) || 0) + x.amount);
+  const rows = [...by.entries()].sort((a, b) => b[1] - a[1]);
+  const max = rows.length ? rows[0][1] : 0;
+  $('#sum-bars').innerHTML = rows.length
+    ? rows
+        .map(([id, sum]) => {
+          const pct = total ? Math.round((sum / total) * 100) : 0;
+          return `<button class="bar-row${state.selectedCat === id ? ' selected' : ''}" role="listitem" data-cat="${id}" title="${esc(catName(id))} ${yen(sum)}（${pct}%）">
+            <span class="bar-name">${esc(catName(id))}</span>
+            <span class="bar-track"><span class="bar-fill" style="display:block;width:${max ? (sum / max) * 100 : 0}%"></span></span>
+            <span class="bar-val">${yen(sum)}<small>${pct}%</small></span>
+          </button>`;
+        })
+        .join('')
+    : '<p class="empty">この月の支出はまだありません。</p>';
+
+  if (state.selectedCat && by.has(state.selectedCat)) {
+    const sel = list.filter((x) => x.category === state.selectedCat);
+    $('#sum-detail').innerHTML = `<div class="day-head"><span>${esc(catName(state.selectedCat))}の支出</span><span>${sel.length}件</span></div><div class="group">${sel.map(itemHtml).join('')}</div>`;
+  } else {
+    $('#sum-detail').innerHTML = rows.length ? '<p class="note center">カテゴリをタップすると、その支出だけを表示します。</p>' : '';
+  }
+}
+
+$('#sum-bars').addEventListener('click', (e) => {
+  const r = e.target.closest('[data-cat]');
+  if (!r) return;
+  state.selectedCat = state.selectedCat === r.dataset.cat ? null : r.dataset.cat;
+  renderSummary();
+});
+
+// ---------- 支出の入力・確認フォーム ----------
+
+let editing = null; // 編集中の支出（新規なら source などの初期値を持つ）
+
+function setUncertain(id, on) {
+  $(id).classList.toggle('uncertain', Boolean(on));
+}
+
+function openExpense(x, ocr) {
+  editing = x;
+  const isNew = !x.id;
+  $('#expense-title').textContent = isNew ? (ocr ? 'レシートの確認' : '支出を入力') : '支出を編集';
+  $('#f-amount').value = x.amount ? x.amount.toLocaleString('ja-JP') : '';
+  $('#f-date').value = x.date || todayStr();
+  $('#f-store').value = x.store || '';
+  $('#f-memo').value = x.memo || '';
+  renderChips($('#f-cats'), x.category || state.categories[0]?.id);
+  $('#f-delete').hidden = isNew;
+  const note = $('#ocr-note');
+  if (ocr) {
+    const msgs = [];
+    if (!ocr.amount) msgs.push('合計金額を読み取れませんでした。金額を入力してください。');
+    else if (!ocr.amountSure) msgs.push('「合計」の行が見つからず、いちばん大きな金額を入れました。');
+    if (!ocr.date) msgs.push('日付が読めなかったので今日にしています。');
+    msgs.push('色のついた欄は読み取りに自信がありません。確かめてから保存してください。');
+    note.textContent = msgs.join(' ');
+    note.hidden = false;
+    setUncertain('#f-amount-wrap', !ocr.amount || !ocr.amountSure);
+    setUncertain('#f-date-wrap', !ocr.date);
+    setUncertain('#f-store-wrap', true); // 店名はいつも確認してもらう
+  } else {
+    note.hidden = true;
+    ['#f-amount-wrap', '#f-date-wrap', '#f-store-wrap'].forEach((id) => setUncertain(id, false));
+  }
+  $('#expense-sheet').hidden = false;
+  if (isNew && !ocr) setTimeout(() => $('#f-amount').focus(), 250);
+}
+
+// 入力したら「自信なし」の色を消す
+['#f-amount', '#f-date', '#f-store'].forEach((id) =>
+  $(id).addEventListener('input', () => setUncertain(`${id}-wrap`, false))
+);
+$('#f-amount').addEventListener('blur', (e) => {
+  const n = parseAmount(e.target.value);
+  if (Number.isFinite(n)) e.target.value = n.toLocaleString('ja-JP');
+});
+
+function closeSheets() {
+  $$('.sheet-backdrop').forEach((s) => { s.hidden = true; });
+  editing = null;
+  editingRec = null;
+}
+$$('[data-close]').forEach((b) => b.addEventListener('click', closeSheets));
+$$('.sheet-backdrop').forEach((s) => s.addEventListener('click', (e) => { if (e.target === s) closeSheets(); }));
+
+$('#expense-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const amount = parseAmount($('#f-amount').value);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    toast('金額を入力してください');
+    $('#f-amount').focus();
+    return;
+  }
+  const date = $('#f-date').value || todayStr();
+  const x = {
+    ...editing,
+    id: editing.id || uid(),
+    date,
+    amount,
+    store: $('#f-store').value.trim(),
+    memo: $('#f-memo').value.trim(),
+    category: chipValue($('#f-cats')),
+    source: editing.source || 'manual',
+    createdAt: editing.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  await db.put('expenses', x);
+  closeSheets();
+  // 保存した支出の月を表示する
+  const [y, m] = date.split('-').map(Number);
+  state.year = y;
+  state.month = m;
+  toast(`${yen(amount)} を保存しました`);
+  render();
+});
+
+$('#f-delete').addEventListener('click', async () => {
+  if (!editing?.id) return;
+  if (!confirm('この支出を削除しますか？')) return;
+  await db.del('expenses', editing.id);
+  closeSheets();
+  toast('削除しました');
+  render();
+});
+
+$('#btn-manual').addEventListener('click', () => openExpense({ source: 'manual' }));
+
+// ---------- レシート読み取り ----------
+
+$('#btn-scan').addEventListener('click', () => $('#file-camera').click());
+$('#btn-pick').addEventListener('click', () => $('#file-photo').click());
+
+async function handleReceipt(input) {
+  const file = input.files && input.files[0];
+  input.value = '';
+  if (!file) return;
+  const overlay = $('#scan-overlay');
+  const bar = $('#scan-progress');
+  const status = $('#scan-status');
+  overlay.hidden = false;
+  bar.style.width = '0%';
+  let text = '';
+  try {
+    const { recognizeReceipt } = await import('./ocr.js');
+    text = await recognizeReceipt(file, (p, msg) => {
+      bar.style.width = `${Math.round(p * 100)}%`;
+      if (msg) status.textContent = msg;
+    });
+  } catch (err) {
+    console.error(err);
+    overlay.hidden = true;
+    toast(err.message || '読み取りに失敗しました');
+    openExpense({ source: 'receipt' }, { amount: null, date: null, store: null });
+    return;
+  }
+  overlay.hidden = true;
+  const r = parseReceipt(text);
+  openExpense(
+    { source: 'receipt', amount: r.amount || 0, date: r.date || todayStr(), store: r.store || '' },
+    r
+  );
+}
+$('#file-camera').addEventListener('change', (e) => handleReceipt(e.target));
+$('#file-photo').addEventListener('change', (e) => handleReceipt(e.target));
+
+// ---------- 定期支出 ----------
+
+let editingRec = null;
+
+async function applyRecurring() {
+  const list = await db.getAll('recurring');
+  const today = todayStr();
+  let added = 0;
+  for (const r of list) {
+    const { entries, doneThrough } = dueEntries(r, today);
+    for (const en of entries) {
+      await db.put('expenses', {
+        id: `rec_${r.id}_${en.month}`,
+        date: en.date,
+        amount: r.amount,
+        store: r.name,
+        memo: '',
+        category: r.category,
+        source: 'recurring',
+        recurringId: r.id,
+        createdAt: new Date().toISOString(),
+      });
+      added++;
+    }
+    if (doneThrough !== (r.doneThrough || null)) await db.put('recurring', { ...r, doneThrough });
+  }
+  if (added) toast(`定期支出を${added}件入力しました`);
+  return added;
+}
+
+async function renderRecurring() {
+  const list = (await db.getAll('recurring')).sort((a, b) => a.day - b.day || a.name.localeCompare(b.name));
+  const today = todayStr();
+  const active = list.filter((r) => !r.endDate || r.endDate >= today);
+  $('#rec-total').textContent = yen(active.reduce((s, r) => s + r.amount, 0));
+  if (!list.length) {
+    $('#rec-list').innerHTML = '<p class="empty">まだ登録がありません。家賃やサブスクなど、毎月決まった支出を「＋ 追加」から登録してください。</p>';
+    return;
+  }
+  $('#rec-list').innerHTML = `<div class="group">${list
+    .map((r) => {
+      const next = nextPayDate(r, today);
+      const nextTxt = next ? `次回 ${Number(next.slice(5, 7))}月${Number(next.slice(8))}日` : '終了';
+      return `<button class="item" data-rec="${r.id}">
+        <div class="item-main"><div class="item-title">${esc(r.name)}</div>
+        <div class="item-sub">毎月${r.day === 31 ? '末' : r.day + '日'} ・ ${esc(catName(r.category))} ・ ${nextTxt}</div></div>
+        <div class="item-amount">${yen(r.amount)}</div>
+      </button>`;
+    })
+    .join('')}</div>`;
+}
+
+$('#rec-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-rec]');
+  if (!b) return;
+  const r = await db.get('recurring', b.dataset.rec);
+  if (r) openRecurring(r);
+});
+
+$('#r-day').innerHTML = Array.from({ length: 31 }, (_, i) => i + 1)
+  .map((d) => `<option value="${d}">${d === 31 ? '月末' : d + '日'}</option>`)
+  .join('');
+
+function openRecurring(r) {
+  editingRec = r;
+  const isNew = !r.id;
+  $('#recurring-title').textContent = isNew ? '定期支出を登録' : '定期支出を編集';
+  $('#r-name').value = r.name || '';
+  $('#r-amount').value = r.amount ? r.amount.toLocaleString('ja-JP') : '';
+  $('#r-day').value = String(r.day || new Date().getDate());
+  $('#r-start').value = r.startDate || todayStr();
+  $('#r-end').value = r.endDate || '';
+  renderChips($('#r-cats'), r.category || state.categories[0]?.id);
+  $('#r-delete').hidden = isNew;
+  $('#recurring-sheet').hidden = false;
+}
+
+$('#btn-add-recurring').addEventListener('click', () => openRecurring({}));
+$('#r-amount').addEventListener('blur', (e) => {
+  const n = parseAmount(e.target.value);
+  if (Number.isFinite(n)) e.target.value = n.toLocaleString('ja-JP');
+});
+
+$('#recurring-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const amount = parseAmount($('#r-amount').value);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    toast('金額を入力してください');
+    return;
+  }
+  const startDate = $('#r-start').value || todayStr();
+  const endDate = $('#r-end').value || null;
+  if (endDate && endDate < startDate) {
+    toast('終了日は開始日より後にしてください');
+    return;
+  }
+  const r = {
+    ...editingRec,
+    id: editingRec.id || uid(),
+    name: $('#r-name').value.trim(),
+    amount,
+    day: Number($('#r-day').value),
+    category: chipValue($('#r-cats')),
+    startDate,
+    endDate,
+    doneThrough: editingRec.doneThrough || null,
+  };
+  await db.put('recurring', r);
+  closeSheets();
+  const added = await applyRecurring();
+  if (!added) toast('保存しました');
+  render();
+});
+
+$('#r-delete').addEventListener('click', async () => {
+  if (!editingRec?.id) return;
+  if (!confirm('この定期支出をやめますか？（これまでに入った支出は残ります）')) return;
+  await db.del('recurring', editingRec.id);
+  closeSheets();
+  toast('定期支出をやめました');
+  render();
+});
+
+// ---------- 設定 ----------
+
+async function renderSettings() {
+  const expenses = await db.getAll('expenses');
+  const recs = await db.getAll('recurring');
+  const used = new Set([...expenses.map((x) => x.category), ...recs.map((r) => r.category)]);
+  const n = state.categories.length;
+  $('#cat-list').innerHTML = state.categories
+    .map(
+      (c, i) => `<div class="cat-row" data-id="${c.id}">
+        <input type="text" value="${esc(c.name)}" maxlength="20" aria-label="カテゴリ名">
+        <button type="button" data-act="up" ${i === 0 ? 'disabled' : ''} aria-label="上へ">↑</button>
+        <button type="button" data-act="down" ${i === n - 1 ? 'disabled' : ''} aria-label="下へ">↓</button>
+        <button type="button" class="del" data-act="del" ${used.has(c.id) || n <= 1 ? 'disabled' : ''} aria-label="削除" title="${used.has(c.id) ? '使っているカテゴリは削除できません' : '削除'}">✕</button>
+      </div>`
+    )
+    .join('');
+  const last = (await db.get('meta', 'lastExport'))?.value;
+  if (last) {
+    const days = Math.floor((Date.now() - new Date(last).getTime()) / 86400000);
+    $('#last-export').textContent = `最後に書き出した日：${new Date(last).toLocaleDateString('ja-JP')}（${days}日前）`;
+  } else {
+    $('#last-export').textContent = 'まだ一度も書き出していません。';
+  }
+  $('#app-version').textContent = APP_VERSION;
+}
+
+async function saveCategoryOrder() {
+  state.categories.forEach((c, i) => { c.order = i; });
+  await db.putMany('categories', state.categories);
+}
+
+$('#cat-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  const id = b.closest('.cat-row').dataset.id;
+  const i = state.categories.findIndex((c) => c.id === id);
+  if (b.dataset.act === 'up' && i > 0) {
+    [state.categories[i - 1], state.categories[i]] = [state.categories[i], state.categories[i - 1]];
+    await saveCategoryOrder();
+  } else if (b.dataset.act === 'down' && i < state.categories.length - 1) {
+    [state.categories[i + 1], state.categories[i]] = [state.categories[i], state.categories[i + 1]];
+    await saveCategoryOrder();
+  } else if (b.dataset.act === 'del') {
+    if (!confirm(`「${state.categories[i].name}」を削除しますか？`)) return;
+    await db.del('categories', id);
+    state.categories.splice(i, 1);
+    await saveCategoryOrder();
+  }
+  renderSettings();
+});
+
+$('#cat-list').addEventListener('change', async (e) => {
+  if (e.target.tagName !== 'INPUT') return;
+  const id = e.target.closest('.cat-row').dataset.id;
+  const c = state.categories.find((x) => x.id === id);
+  const name = e.target.value.trim();
+  if (!name) { e.target.value = c.name; return; }
+  c.name = name;
+  await db.put('categories', c);
+  toast('名前を変えました');
+});
+
+$('#cat-add').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('#cat-new').value.trim();
+  if (!name) return;
+  const c = { id: uid(), name, order: state.categories.length };
+  await db.put('categories', c);
+  state.categories.push(c);
+  $('#cat-new').value = '';
+  renderSettings();
+});
+
+// 書き出し：共有シート（「ファイル」に保存）が使えればそれを、なければダウンロード
+async function saveFile(blob, filename) {
+  const file = new File([blob], filename, { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: filename });
+      return true;
+    } catch (err) {
+      if (err.name === 'AbortError') return false;
+    }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  return true;
+}
+
+const stamp = () => todayStr().replace(/-/g, '');
+
+$('#btn-export').addEventListener('click', async () => {
+  const data = await db.exportAll();
+  const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
+  if (await saveFile(blob, `kakeibo-${stamp()}.json`)) {
+    await db.put('meta', { key: 'lastExport', value: new Date().toISOString() });
+    renderSettings();
+  }
+});
+
+$('#btn-export-csv').addEventListener('click', async () => {
+  const list = (await db.getAll('expenses')).sort((a, b) => a.date.localeCompare(b.date));
+  const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
+  const lines = [['日付', '金額', 'カテゴリ', '店名', 'メモ', '入力方法'].map(q).join(',')];
+  const src = { manual: '手入力', receipt: 'レシート', recurring: '定期支出' };
+  for (const x of list) lines.push([x.date, x.amount, catName(x.category), x.store, x.memo, src[x.source] || ''].map(q).join(','));
+  const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' });
+  saveFile(blob, `kakeibo-${stamp()}.csv`);
+});
+
+$('#btn-import').addEventListener('click', () => $('#file-import').click());
+$('#file-import').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const n = Array.isArray(data.expenses) ? data.expenses.length : 0;
+    if (!confirm(`このファイルの内容（支出${n}件）で、今のデータをすべて置き換えます。よろしいですか？`)) return;
+    await db.importAll(data);
+    await loadCategories();
+    toast('読み込みました');
+    go('home');
+  } catch (err) {
+    console.error(err);
+    toast(err instanceof SyntaxError ? 'ファイルを読めませんでした' : err.message);
+  }
+});
+
+// ---------- 起動 ----------
+
+async function init() {
+  await loadCategories();
+  await applyRecurring();
+  render();
+
+  // ブラウザにデータを消さないよう頼む（ホーム画面に追加していると認められやすい）
+  if (navigator.storage && navigator.storage.persist) {
+    const persisted = (await navigator.storage.persisted?.()) || (await navigator.storage.persist().catch(() => false));
+    $('#persist-note').textContent = persisted
+      ? 'このiPhoneでは、データを消さずに保持するよう設定されています。'
+      : 'ホーム画面に追加して使うと、データが消えにくくなります。';
+  }
+
+  // 日付が変わってから戻ってきたときにも定期支出を入れる
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState === 'visible') {
+      if (await applyRecurring()) render();
+    }
+  });
+
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('service worker', e));
+  }
+}
+
+init();
