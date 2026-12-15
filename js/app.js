@@ -2,7 +2,7 @@ import * as db from './db.js';
 import { dueEntries, nextPayDate, ymd } from './recurring.js';
 import * as inbox from './inbox.js';
 
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.2.1';
 
 const DEFAULT_CATEGORIES = ['食費', '日用品', '交通', '住居', '通信', '娯楽', 'その他'];
 
@@ -239,7 +239,12 @@ function openExpense(x) {
   $('#f-delete').hidden = isNew && !x.pendingId;
   $('#f-delete').textContent = x.pendingId ? 'このSiriの入力を捨てる' : 'この支出を削除';
   $('#expense-sheet').hidden = false;
-  if (isNew) setTimeout(() => $('#f-amount').focus(), 250);
+  // iPhoneはタップの処理中に focus しないとキーボードが出ないので、待たずにすぐ呼ぶ
+  if (isNew) {
+    const amt = $('#f-amount');
+    amt.focus({ preventScroll: true });
+    amt.select();
+  }
 }
 
 $('#f-amount').addEventListener('blur', (e) => {
