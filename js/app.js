@@ -2,7 +2,7 @@ import * as db from './db.js';
 import { dueEntries, nextPayDate, ymd } from './recurring.js';
 import * as inbox from './inbox.js';
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 
 const DEFAULT_CATEGORIES = ['食費', '日用品', '交通', '住居', '通信', '娯楽', 'その他'];
 
@@ -36,13 +36,24 @@ function parseAmount(s) {
 }
 
 let toastTimer;
-function toast(msg) {
+let toastAction = null;
+function toast(msg, action) {
   const t = $('#toast');
-  t.textContent = msg;
+  $('#toast-msg').textContent = msg;
+  const btn = $('#toast-action');
+  toastAction = action || null;
+  btn.hidden = !action;
+  if (action) btn.textContent = action.label;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 3000);
+  toastTimer = setTimeout(() => { t.hidden = true; toastAction = null; }, action ? 5000 : 3000);
 }
+$('#toast-action').addEventListener('click', async () => {
+  const a = toastAction;
+  $('#toast').hidden = true;
+  toastAction = null;
+  if (a) await a.run();
+});
 
 function monthRange() {
   const from = `${state.year}-${pad(state.month)}-01`;
@@ -116,10 +127,10 @@ function itemHtml(x) {
   const sub = [x.store ? catName(x.category) : null, x.memo].filter(Boolean).join(' ・ ');
   const badgeText = { recurring: '定期', siri: 'Siri', receipt: 'レシート' }[x.source];
   const badge = badgeText ? `<span class="badge">${badgeText}</span>` : '';
-  return `<button class="item" data-edit="${x.id}">
+  return `<div class="swipe" data-kind="expense" data-id="${x.id}"><button class="swipe-del" tabindex="-1">削除</button><button class="item" data-edit="${x.id}">
     <div class="item-main"><div class="item-title">${esc(title)}${badge}</div>${sub ? `<div class="item-sub">${esc(sub)}</div>` : ''}</div>
     <div class="item-amount">${yen(x.amount)}</div>
-  </button>`;
+  </button></div>`;
 }
 
 function groupedListHtml(list) {
@@ -223,7 +234,6 @@ function openExpense(x) {
   $('#expense-title').textContent = isNew ? '支出を入力' : '支出を編集';
   $('#f-amount').value = x.amount ? x.amount.toLocaleString('ja-JP') : '';
   $('#f-date').value = x.date || todayStr();
-  $('#f-store').value = x.store || '';
   $('#f-memo').value = x.memo || '';
   renderChips($('#f-cats'), x.category || state.categories[0]?.id);
   $('#f-delete').hidden = isNew && !x.pendingId;
@@ -259,7 +269,7 @@ $('#expense-form').addEventListener('submit', async (e) => {
     id: editing.id || uid(),
     date,
     amount,
-    store: $('#f-store').value.trim(),
+    store: editing.store || '',
     memo: $('#f-memo').value.trim(),
     category: chipValue($('#f-cats')),
     source: editing.source || 'manual',
@@ -339,11 +349,11 @@ async function renderRecurring() {
     .map((r) => {
       const next = nextPayDate(r, today);
       const nextTxt = next ? `次回 ${Number(next.slice(5, 7))}月${Number(next.slice(8))}日` : '終了';
-      return `<button class="item" data-rec="${r.id}">
+      return `<div class="swipe" data-kind="recurring" data-id="${r.id}"><button class="swipe-del" tabindex="-1">削除</button><button class="item" data-rec="${r.id}">
         <div class="item-main"><div class="item-title">${esc(r.name)}</div>
         <div class="item-sub">毎月${r.day === 31 ? '末' : r.day + '日'} ・ ${esc(catName(r.category))} ・ ${nextTxt}</div></div>
         <div class="item-amount">${yen(r.amount)}</div>
-      </button>`;
+      </button></div>`;
     })
     .join('')}</div>`;
 }
@@ -621,6 +631,114 @@ $('#file-import').addEventListener('change', async (e) => {
     toast(err instanceof SyntaxError ? 'ファイルを読めませんでした' : err.message);
   }
 });
+
+// ---------- スワイプで削除（iPhoneのリストと同じ操作） ----------
+
+const DEL_W = 88;
+let openSwipe = null; // 削除ボタンが出ている行
+let drag = null;
+let suppressClick = false;
+
+function setX(row, x, animate) {
+  const item = $('.item', row);
+  item.style.transition = animate ? 'transform .2s ease-out' : 'none';
+  item.style.transform = x ? `translateX(${x}px)` : '';
+  row.classList.toggle('open', x < 0);
+}
+
+function closeSwipe() {
+  if (openSwipe) setX(openSwipe, 0, true);
+  openSwipe = null;
+}
+
+document.addEventListener('touchstart', (e) => {
+  const row = e.target.closest('.swipe');
+  suppressClick = false;
+  if (openSwipe && openSwipe !== row) {
+    closeSwipe();
+    suppressClick = true;
+  }
+  if (!row || e.target.closest('.swipe-del')) return;
+  const t = e.touches[0];
+  drag = { row, x0: t.clientX, y0: t.clientY, base: row === openSwipe ? -DEL_W : 0, dx: 0, dir: null };
+}, { passive: true });
+
+document.addEventListener('touchmove', (e) => {
+  if (!drag) return;
+  const t = e.touches[0];
+  const dx = t.clientX - drag.x0;
+  const dy = t.clientY - drag.y0;
+  if (!drag.dir) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    drag.dir = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v';
+  }
+  if (drag.dir !== 'h') return;
+  e.preventDefault();
+  drag.dx = dx;
+  const w = drag.row.offsetWidth;
+  const x = Math.max(-w, Math.min(0, drag.base + dx));
+  setX(drag.row, x, false);
+}, { passive: false });
+
+document.addEventListener('touchend', () => {
+  if (!drag) return;
+  const { row, base, dx, dir } = drag;
+  drag = null;
+  if (!dir && base < 0) {
+    // 開いている行をタップしたら閉じるだけ
+    closeSwipe();
+    suppressClick = true;
+    return;
+  }
+  if (dir !== 'h') return;
+  suppressClick = true;
+  const x = base + dx;
+  if (x < -row.offsetWidth * 0.6) {
+    swipeDelete(row); // 大きく引ききったらそのまま削除
+  } else if (x < -DEL_W / 2) {
+    setX(row, -DEL_W, true);
+    openSwipe = row;
+  } else {
+    setX(row, 0, true);
+    if (openSwipe === row) openSwipe = null;
+  }
+});
+
+// スワイプ直後や、開いている行を閉じるためのタップでは編集画面を開かない
+document.addEventListener('click', (e) => {
+  if (suppressClick) {
+    suppressClick = false;
+    if (!e.target.closest('.swipe-del')) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }
+}, true);
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('.swipe-del');
+  if (b) swipeDelete(b.closest('.swipe'));
+});
+
+async function swipeDelete(row) {
+  const { kind, id } = row.dataset;
+  openSwipe = null;
+  const store = kind === 'recurring' ? 'recurring' : 'expenses';
+  const old = await db.get(store, id);
+  if (!old) return render();
+  row.style.transition = 'opacity .2s';
+  row.style.opacity = '0';
+  await db.del(store, id);
+  setTimeout(render, 180);
+  const label = kind === 'recurring' ? `定期支出「${old.name}」をやめました` : `${yen(old.amount)} を削除しました`;
+  toast(label, {
+    label: '元に戻す',
+    run: async () => {
+      await db.put(store, old);
+      render();
+    },
+  });
+}
 
 // ---------- 起動 ----------
 

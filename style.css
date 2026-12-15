@@ -139,3 +139,12 @@ a { color: var(--accent); }
 .pending button { display: block; width: 100%; text-align: left; padding: 8px 0; border-top: 1px solid var(--line); min-height: 44px; }
 .pending button:first-of-type { border-top: 0; }
 .pending small { color: var(--sub); margin-left: 6px; }
+
+/* スワイプで削除 */
+.swipe { position: relative; overflow: hidden; border-top: 1px solid var(--line); background: var(--card); }
+.group > .swipe:first-child { border-top: 0; }
+.swipe > .item { position: relative; z-index: 1; background: var(--card); border-top: 0; touch-action: pan-y; }
+.swipe-del { position: absolute; top: 0; right: 0; bottom: 0; width: 88px; color: #fff; font-weight: 600; background: var(--danger); }
+.toast { display: flex; align-items: center; gap: 12px; }
+#toast-action { color: #5fe0c4; font-weight: 700; padding: 4px 2px; }
+@media (prefers-color-scheme: dark) { #toast-action { color: #0a7c66; } }

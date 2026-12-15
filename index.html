@@ -134,10 +134,6 @@
         <span>日付</span>
         <input type="date" id="f-date" required>
       </label>
-      <label class="field" id="f-store-wrap">
-        <span>店名</span>
-        <input type="text" id="f-store" maxlength="40" placeholder="（任意）">
-      </label>
       <div class="field">
         <span>カテゴリ</span>
         <div class="chips" id="f-cats" role="radiogroup" aria-label="カテゴリ"></div>
@@ -174,7 +170,7 @@
     </form>
   </div>
 
-  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden><span id="toast-msg"></span><button id="toast-action" hidden></button></div>
 
   <input type="file" id="file-import" accept="application/json,.json" hidden>
 
