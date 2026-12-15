@@ -74,8 +74,8 @@
     <div class="card">
       <h2 class="card-title">Siri連携</h2>
       <p class="note">「Hey Siri、家計簿」→「350円 食費」で記録した分を、アプリを開いたときに取り込みます。設定のしかたは <a href="https://github.com/fu-g1t/kakeibo/blob/main/SIRI.md" target="_blank" rel="noopener">手順書</a> を見てください。</p>
-      <label class="field inset"><span>合言葉（スクリプトとショートカットに貼る）</span>
-        <input type="text" id="siri-key" readonly>
+      <label class="field inset"><span>合言葉（スクリプトとショートカットに貼る。機種変更のときは前の合言葉を入れる）</span>
+        <input type="text" id="siri-key" autocapitalize="off" autocorrect="off" spellcheck="false">
       </label>
       <div class="btn-row">
         <button class="wide-btn" id="btn-siri-copy">合言葉をコピー</button>
@@ -88,6 +88,15 @@
         <button class="wide-btn" id="btn-siri-sync">今すぐ取り込む</button>
       </div>
       <p class="note strong" id="siri-status"></p>
+    </div>
+    <div class="card">
+      <h2 class="card-title">自動バックアップ</h2>
+      <p class="note">Siri連携と同じGoogleスプレッドシートに、1日1回（変更があったときだけ）全データの控えを送ります。新しい30回分が残ります。機種変更やデータが消えたときは、受け箱のURLと合言葉を入れてから「復元する」を押してください。</p>
+      <p class="note strong" id="backup-status"></p>
+      <div class="btn-row">
+        <button class="wide-btn" id="btn-backup-now">今すぐ実行</button>
+        <button class="wide-btn" id="btn-backup-restore">復元する</button>
+      </div>
     </div>
     <div class="card">
       <h2 class="card-title">カテゴリ</h2>
@@ -168,6 +177,19 @@
       <p class="note">開始日を過去にすると、その日から今日までの分もまとめて入ります。金額を変えると、これから入る分だけが新しい金額になります。</p>
       <button type="button" class="danger-btn" id="r-delete" hidden>この定期支出をやめる</button>
     </form>
+  </div>
+
+  <!-- バックアップから復元 -->
+  <div class="sheet-backdrop" id="restore-sheet" hidden>
+    <div class="sheet">
+      <div class="sheet-head">
+        <button type="button" class="text-btn" data-close>閉じる</button>
+        <h2>バックアップから復元</h2>
+        <span style="width:72px"></span>
+      </div>
+      <p class="note">選んだ時点のデータで、今のデータをすべて置き換えます。</p>
+      <div id="restore-list" class="list"></div>
+    </div>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden><span id="toast-msg"></span><button id="toast-action" hidden></button></div>

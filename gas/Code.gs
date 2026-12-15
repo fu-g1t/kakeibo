@@ -3,6 +3,7 @@
  *
  * Siri（ショートカット）から届いた「350円 食費」のような言葉を、このスプレッドシートに一時的にためる。
  * 家計簿アプリを開くと、たまった分を取り込んでから、ここから消す。
+ * あわせて、アプリの全データの控え（バックアップ）を「バックアップ」シートに保存する（新しい30件まで）。
  *
  * 使い方：下の KEY に、家計簿アプリの「設定 → Siri連携」に出る合言葉を貼り付けて保存し、
  * 「デプロイ → 新しいデプロイ → ウェブアプリ」（実行ユーザー：自分、アクセス：全員）で公開する。
@@ -10,6 +11,9 @@
 const KEY = 'ここに合言葉を貼り付け';
 
 const SHEET_NAME = '受け箱';
+const BACKUP_SHEET = 'バックアップ';
+const BACKUP_KEEP = 30; // 残すバックアップの数
+const CHUNK = 40000; // 1セルに入れる文字数（上限は5万字）
 const TZ = 'Asia/Tokyo';
 
 function sheet_() {
@@ -44,6 +48,7 @@ function doPost(e) {
     body = {};
   }
   const key = body.key || (e.parameter && e.parameter.key);
+  if (body.action === 'backup') return saveBackup_(key, body);
   const text = String(body.text || (e.parameter && e.parameter.text) || '').trim();
   if (!checkKey_(key)) return text_('合言葉が違うため記録できませんでした。');
   if (!text) return text_('何も聞き取れませんでした。');
@@ -91,7 +96,69 @@ function doGet(e) {
     }
     return json_({ ok: true });
   }
-  return json_({ ok: true, hello: 'kakeibo' });
+  if (p.action === 'backups') {
+    const bs = backupSheet_();
+    const rows = bs.getLastRow() > 1 ? bs.getRange(2, 1, bs.getLastRow() - 1, 4).getValues() : [];
+    return json_({
+      ok: true,
+      items: rows
+        .filter((r) => r[0])
+        .map((r) => ({ id: String(r[0]), at: r[1] instanceof Date ? r[1].toISOString() : String(r[1]), expenses: Number(r[2]) || 0, size: Number(r[3]) || 0 }))
+        .reverse(), // 新しい順
+    });
+  }
+  if (p.action === 'backup') {
+    const bs = backupSheet_();
+    const last = bs.getLastRow();
+    if (last > 1) {
+      const ids = bs.getRange(2, 1, last - 1, 1).getValues();
+      for (let i = 0; i < ids.length; i++) {
+        if (String(ids[i][0]) === String(p.id)) {
+          const width = bs.getLastColumn();
+          const row = bs.getRange(i + 2, 1, 1, width).getValues()[0];
+          return json_({ ok: true, data: row.slice(4).join('') });
+        }
+      }
+    }
+    return json_({ ok: false, error: 'not found' });
+  }
+  return json_({ ok: true, hello: 'kakeibo', backup: true });
+}
+
+// ---- バックアップ ----
+function backupSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(BACKUP_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(BACKUP_SHEET);
+    sh.appendRow(['id', '日時', '支出の件数', '文字数', 'データ（長いと右の列に続く）']);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function saveBackup_(key, body) {
+  if (!checkKey_(key)) return json_({ ok: false, error: 'bad key' });
+  const data = String(body.data || '');
+  if (!data) return json_({ ok: false, error: 'empty' });
+  const chunks = [];
+  for (let i = 0; i < data.length; i += CHUNK) chunks.push(data.slice(i, i + CHUNK));
+  const id = Utilities.getUuid();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const bs = backupSheet_();
+    // 書式を「書式なしテキスト」にしてから書く（数字や = で始まる部分が数値や式に化けないように）
+    const values = [id, new Date().toISOString(), String(Number(body.expenses) || 0), String(data.length)].concat(chunks);
+    const range = bs.getRange(bs.getLastRow() + 1, 1, 1, values.length);
+    range.setNumberFormat('@');
+    range.setValues([values]);
+    const extra = bs.getLastRow() - 1 - BACKUP_KEEP;
+    if (extra > 0) bs.deleteRows(2, extra);
+  } finally {
+    lock.releaseLock();
+  }
+  return json_({ ok: true, id });
 }
 
 // ---- Siri への返事用のおおまかな読み取り（本番の読み取りはアプリ側の js/voice.js） ----

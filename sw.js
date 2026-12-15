@@ -1,6 +1,6 @@
 // オフラインでも開けるようにするサービスワーカー。
 // アプリ本体を先にキャッシュしておく。
-const VERSION = 'v1.2.2';
+const VERSION = 'v1.3.0';
 const SHELL = `kakeibo-shell-${VERSION}`;
 const SHELL_FILES = [
   './',
@@ -11,6 +11,7 @@ const SHELL_FILES = [
   'js/db.js',
   'js/voice.js',
   'js/inbox.js',
+  'js/backup.js',
   'js/recurring.js',
   'icons/apple-touch-icon.png',
   'icons/icon-192.png',

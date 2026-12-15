@@ -1,8 +1,9 @@
 import * as db from './db.js';
 import { dueEntries, nextPayDate, ymd } from './recurring.js';
 import * as inbox from './inbox.js';
+import * as backup from './backup.js';
 
-export const APP_VERSION = '1.2.2';
+export const APP_VERSION = '1.3.0';
 
 const DEFAULT_CATEGORIES = ['食費', '日用品', '交通', '住居', '通信', '娯楽', 'その他'];
 
@@ -460,6 +461,71 @@ async function renderSettings() {
   }
   $('#app-version').textContent = APP_VERSION;
   await renderSiri();
+  await renderBackup();
+}
+
+async function renderBackup() {
+  const st = await backup.getStatus();
+  const el = $('#backup-status');
+  const cfg = await inbox.getConfig();
+  if (!cfg.url) el.textContent = 'Siri連携の受け箱URLを入れると、自動でバックアップします。';
+  else if (st.error) el.textContent = `バックアップできませんでした：${st.error}`;
+  else if (st.at) el.textContent = `最後のバックアップ：${new Date(st.at).toLocaleString('ja-JP')}`;
+  else el.textContent = 'まだバックアップしていません。';
+}
+
+$('#btn-backup-now').addEventListener('click', async (e) => {
+  e.target.disabled = true;
+  try {
+    await backup.backupNow();
+    toast('バックアップしました');
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    e.target.disabled = false;
+    renderBackup();
+  }
+});
+
+$('#btn-backup-restore').addEventListener('click', async () => {
+  const list = $('#restore-list');
+  list.innerHTML = '<p class="empty">読み込み中…</p>';
+  $('#restore-sheet').hidden = false;
+  try {
+    const items = await backup.listBackups();
+    list.innerHTML = items.length
+      ? `<div class="group">${items
+          .map((b) => `<button class="item" data-restore="${esc(b.id)}"><div class="item-main"><div class="item-title">${esc(new Date(b.at).toLocaleString('ja-JP'))}</div><div class="item-sub">支出 ${b.expenses}件</div></div></button>`)
+          .join('')}</div>`
+      : '<p class="empty">バックアップはまだありません。</p>';
+  } catch (err) {
+    list.innerHTML = `<p class="empty">${esc(err.message)}</p>`;
+  }
+});
+
+$('#restore-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-restore]');
+  if (!b) return;
+  const when = $('.item-title', b).textContent;
+  if (!confirm(`${when} の時点のデータで、今のデータをすべて置き換えます。よろしいですか？`)) return;
+  try {
+    await backup.restoreBackup(b.dataset.restore);
+    await loadCategories();
+    closeSheets();
+    toast('復元しました');
+    go('home');
+  } catch (err) {
+    toast(err.message || '復元できませんでした');
+  }
+});
+
+async function runAutoBackup() {
+  try {
+    await backup.maybeAutoBackup();
+  } catch (err) {
+    console.warn('backup', err);
+  }
+  if (state.tab === 'settings') renderBackup();
 }
 
 async function renderSiri() {
@@ -468,7 +534,7 @@ async function renderSiri() {
     await inbox.setConfig({ key: inbox.newKey() });
     cfg = await inbox.getConfig();
   }
-  $('#siri-key').value = cfg.key;
+  if (document.activeElement !== $('#siri-key')) $('#siri-key').value = cfg.key;
   if (document.activeElement !== $('#siri-url')) $('#siri-url').value = cfg.url;
   const st = $('#siri-status');
   if (!cfg.url) st.textContent = '受け箱のURLを入れると、アプリを開くたびに取り込みます。';
@@ -486,6 +552,17 @@ $('#siri-url').addEventListener('change', async (e) => {
   await inbox.setConfig({ url, lastError: null });
   toast('保存しました');
   runSync(true);
+});
+
+$('#siri-key').addEventListener('change', async (e) => {
+  const key = e.target.value.trim();
+  if (key.length < 8) {
+    toast('合言葉が短すぎます');
+    renderSiri();
+    return;
+  }
+  await inbox.setConfig({ key, lastError: null });
+  toast('合言葉を保存しました');
 });
 
 $('#btn-siri-copy').addEventListener('click', async () => {
@@ -526,6 +603,7 @@ async function runSync(manual = false) {
   } finally {
     syncing = false;
     if (state.tab === 'settings') renderSiri();
+    runAutoBackup();
   }
 }
 
