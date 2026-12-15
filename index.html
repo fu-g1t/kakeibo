@@ -29,10 +29,9 @@
       <div class="hero-value" id="home-total">¥0</div>
     </div>
     <div class="actions">
-      <button class="big-btn primary" id="btn-scan"><span class="big-ico" aria-hidden="true">📷</span>レシートを撮る</button>
-      <button class="big-btn" id="btn-manual"><span class="big-ico" aria-hidden="true">✏️</span>手入力</button>
+      <button class="big-btn primary" id="btn-manual"><span class="big-ico" aria-hidden="true">✏️</span>支出を入力</button>
     </div>
-    <button class="link-btn" id="btn-pick">写真から選ぶ</button>
+    <div id="home-pending"></div>
     <div id="home-list" class="list"></div>
   </section>
 
@@ -73,6 +72,24 @@
   <section class="view" id="view-settings" data-tab="settings" hidden>
     <header class="topbar"><h1>設定</h1></header>
     <div class="card">
+      <h2 class="card-title">Siri連携</h2>
+      <p class="note">「Hey Siri、家計簿」→「350円 食費」で記録した分を、アプリを開いたときに取り込みます。設定のしかたは <a href="https://github.com/fu-g1t/kakeibo/blob/main/SIRI.md" target="_blank" rel="noopener">手順書</a> を見てください。</p>
+      <label class="field inset"><span>合言葉（スクリプトとショートカットに貼る）</span>
+        <input type="text" id="siri-key" readonly>
+      </label>
+      <div class="btn-row">
+        <button class="wide-btn" id="btn-siri-copy">合言葉をコピー</button>
+        <button class="wide-btn" id="btn-siri-newkey">作り直す</button>
+      </div>
+      <label class="field inset"><span>受け箱のURL（ウェブアプリのURL）</span>
+        <input type="url" id="siri-url" placeholder="https://script.google.com/macros/s/…/exec" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </label>
+      <div class="btn-col">
+        <button class="wide-btn" id="btn-siri-sync">今すぐ取り込む</button>
+      </div>
+      <p class="note strong" id="siri-status"></p>
+    </div>
+    <div class="card">
       <h2 class="card-title">カテゴリ</h2>
       <div id="cat-list"></div>
       <form id="cat-add" class="row-form">
@@ -91,7 +108,7 @@
       </div>
       <p class="note" id="persist-note"></p>
     </div>
-    <p class="note center">家計簿 v<span id="app-version"></span> ・ レシート読み取りは <a href="vendor/tesseract/LICENSE">Tesseract.js</a> を使い、iPhoneの中だけで行います。画像は保存しません。</p>
+    <p class="note center">家計簿 v<span id="app-version"></span></p>
   </section>
 
   <nav class="tabbar" aria-label="画面の切り替え">
@@ -109,7 +126,6 @@
         <h2 id="expense-title">支出を入力</h2>
         <button type="submit" class="text-btn bold">保存</button>
       </div>
-      <p class="ocr-note" id="ocr-note" hidden></p>
       <label class="field" id="f-amount-wrap">
         <span>金額（円）</span>
         <input type="text" inputmode="numeric" pattern="[0-9,]*" id="f-amount" required placeholder="0">
@@ -158,19 +174,8 @@
     </form>
   </div>
 
-  <!-- 読み取り中 -->
-  <div class="overlay" id="scan-overlay" hidden>
-    <div class="overlay-box">
-      <div class="spinner" aria-hidden="true"></div>
-      <p id="scan-status">読み取り中…</p>
-      <div class="progress"><div id="scan-progress"></div></div>
-    </div>
-  </div>
-
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <input type="file" id="file-camera" accept="image/*" capture="environment" hidden>
-  <input type="file" id="file-photo" accept="image/*" hidden>
   <input type="file" id="file-import" accept="application/json,.json" hidden>
 
   <script type="module" src="js/app.js"></script>

@@ -1,8 +1,8 @@
 import * as db from './db.js';
-import { parseReceipt } from './receipt.js';
 import { dueEntries, nextPayDate, ymd } from './recurring.js';
+import * as inbox from './inbox.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 
 const DEFAULT_CATEGORIES = ['食費', '日用品', '交通', '住居', '通信', '娯楽', 'その他'];
 
@@ -114,7 +114,8 @@ function sortExpenses(list) {
 function itemHtml(x) {
   const title = x.store || catName(x.category);
   const sub = [x.store ? catName(x.category) : null, x.memo].filter(Boolean).join(' ・ ');
-  const badge = x.source === 'recurring' ? '<span class="badge">定期</span>' : x.source === 'receipt' ? '<span class="badge">レシート</span>' : '';
+  const badgeText = { recurring: '定期', siri: 'Siri', receipt: 'レシート' }[x.source];
+  const badge = badgeText ? `<span class="badge">${badgeText}</span>` : '';
   return `<button class="item" data-edit="${x.id}">
     <div class="item-main"><div class="item-title">${esc(title)}${badge}</div>${sub ? `<div class="item-sub">${esc(sub)}</div>` : ''}</div>
     <div class="item-amount">${yen(x.amount)}</div>
@@ -148,7 +149,21 @@ async function renderHome() {
   $('#home-month').textContent = `${state.year}年${state.month}月`;
   $('#home-total').textContent = yen(list.reduce((s, x) => s + x.amount, 0));
   $('#home-list').innerHTML = groupedListHtml(list);
+  const pending = await inbox.getPending();
+  $('#home-pending').innerHTML = pending.length
+    ? `<div class="pending"><h2>Siriの入力で金額が分からなかったもの</h2>${pending
+        .map((p) => `<button data-pending="${esc(p.id)}">「${esc(p.text)}」<small>${new Date(p.at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</small></button>`)
+        .join('')}</div>`
+    : '';
 }
+
+$('#home-pending').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-pending]');
+  if (!b) return;
+  const p = (await inbox.getPending()).find((x) => x.id === b.dataset.pending);
+  if (!p) return;
+  openExpense({ source: 'siri', date: p.date, category: p.category, memo: p.memo || p.text, spoken: p.text, pendingId: p.id });
+});
 
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-edit]');
@@ -202,44 +217,21 @@ $('#sum-bars').addEventListener('click', (e) => {
 
 let editing = null; // 編集中の支出（新規なら source などの初期値を持つ）
 
-function setUncertain(id, on) {
-  $(id).classList.toggle('uncertain', Boolean(on));
-}
-
-function openExpense(x, ocr) {
+function openExpense(x) {
   editing = x;
   const isNew = !x.id;
-  $('#expense-title').textContent = isNew ? (ocr ? 'レシートの確認' : '支出を入力') : '支出を編集';
+  $('#expense-title').textContent = isNew ? '支出を入力' : '支出を編集';
   $('#f-amount').value = x.amount ? x.amount.toLocaleString('ja-JP') : '';
   $('#f-date').value = x.date || todayStr();
   $('#f-store').value = x.store || '';
   $('#f-memo').value = x.memo || '';
   renderChips($('#f-cats'), x.category || state.categories[0]?.id);
-  $('#f-delete').hidden = isNew;
-  const note = $('#ocr-note');
-  if (ocr) {
-    const msgs = [];
-    if (!ocr.amount) msgs.push('合計金額を読み取れませんでした。金額を入力してください。');
-    else if (!ocr.amountSure) msgs.push('「合計」の行が見つからず、いちばん大きな金額を入れました。');
-    if (!ocr.date) msgs.push('日付が読めなかったので今日にしています。');
-    msgs.push('色のついた欄は読み取りに自信がありません。確かめてから保存してください。');
-    note.textContent = msgs.join(' ');
-    note.hidden = false;
-    setUncertain('#f-amount-wrap', !ocr.amount || !ocr.amountSure);
-    setUncertain('#f-date-wrap', !ocr.date);
-    setUncertain('#f-store-wrap', true); // 店名はいつも確認してもらう
-  } else {
-    note.hidden = true;
-    ['#f-amount-wrap', '#f-date-wrap', '#f-store-wrap'].forEach((id) => setUncertain(id, false));
-  }
+  $('#f-delete').hidden = isNew && !x.pendingId;
+  $('#f-delete').textContent = x.pendingId ? 'このSiriの入力を捨てる' : 'この支出を削除';
   $('#expense-sheet').hidden = false;
-  if (isNew && !ocr) setTimeout(() => $('#f-amount').focus(), 250);
+  if (isNew) setTimeout(() => $('#f-amount').focus(), 250);
 }
 
-// 入力したら「自信なし」の色を消す
-['#f-amount', '#f-date', '#f-store'].forEach((id) =>
-  $(id).addEventListener('input', () => setUncertain(`${id}-wrap`, false))
-);
 $('#f-amount').addEventListener('blur', (e) => {
   const n = parseAmount(e.target.value);
   if (Number.isFinite(n)) e.target.value = n.toLocaleString('ja-JP');
@@ -274,7 +266,10 @@ $('#expense-form').addEventListener('submit', async (e) => {
     createdAt: editing.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
+  const pendingId = x.pendingId;
+  delete x.pendingId;
   await db.put('expenses', x);
+  if (pendingId) await inbox.setPending((await inbox.getPending()).filter((p) => p.id !== pendingId));
   closeSheets();
   // 保存した支出の月を表示する
   const [y, m] = date.split('-').map(Number);
@@ -285,6 +280,12 @@ $('#expense-form').addEventListener('submit', async (e) => {
 });
 
 $('#f-delete').addEventListener('click', async () => {
+  if (editing?.pendingId) {
+    await inbox.setPending((await inbox.getPending()).filter((p) => p.id !== editing.pendingId));
+    closeSheets();
+    render();
+    return;
+  }
   if (!editing?.id) return;
   if (!confirm('この支出を削除しますか？')) return;
   await db.del('expenses', editing.id);
@@ -294,44 +295,6 @@ $('#f-delete').addEventListener('click', async () => {
 });
 
 $('#btn-manual').addEventListener('click', () => openExpense({ source: 'manual' }));
-
-// ---------- レシート読み取り ----------
-
-$('#btn-scan').addEventListener('click', () => $('#file-camera').click());
-$('#btn-pick').addEventListener('click', () => $('#file-photo').click());
-
-async function handleReceipt(input) {
-  const file = input.files && input.files[0];
-  input.value = '';
-  if (!file) return;
-  const overlay = $('#scan-overlay');
-  const bar = $('#scan-progress');
-  const status = $('#scan-status');
-  overlay.hidden = false;
-  bar.style.width = '0%';
-  let text = '';
-  try {
-    const { recognizeReceipt } = await import('./ocr.js');
-    text = await recognizeReceipt(file, (p, msg) => {
-      bar.style.width = `${Math.round(p * 100)}%`;
-      if (msg) status.textContent = msg;
-    });
-  } catch (err) {
-    console.error(err);
-    overlay.hidden = true;
-    toast(err.message || '読み取りに失敗しました');
-    openExpense({ source: 'receipt' }, { amount: null, date: null, store: null });
-    return;
-  }
-  overlay.hidden = true;
-  const r = parseReceipt(text);
-  openExpense(
-    { source: 'receipt', amount: r.amount || 0, date: r.date || todayStr(), store: r.store || '' },
-    r
-  );
-}
-$('#file-camera').addEventListener('change', (e) => handleReceipt(e.target));
-$('#file-photo').addEventListener('change', (e) => handleReceipt(e.target));
 
 // ---------- 定期支出 ----------
 
@@ -481,6 +444,74 @@ async function renderSettings() {
     $('#last-export').textContent = 'まだ一度も書き出していません。';
   }
   $('#app-version').textContent = APP_VERSION;
+  await renderSiri();
+}
+
+async function renderSiri() {
+  let cfg = await inbox.getConfig();
+  if (!cfg.key) {
+    await inbox.setConfig({ key: inbox.newKey() });
+    cfg = await inbox.getConfig();
+  }
+  $('#siri-key').value = cfg.key;
+  if (document.activeElement !== $('#siri-url')) $('#siri-url').value = cfg.url;
+  const st = $('#siri-status');
+  if (!cfg.url) st.textContent = '受け箱のURLを入れると、アプリを開くたびに取り込みます。';
+  else if (cfg.lastError) st.textContent = `取り込めませんでした：${cfg.lastError}`;
+  else if (cfg.lastSync) st.textContent = `最後に確認した日時：${new Date(cfg.lastSync).toLocaleString('ja-JP')}`;
+  else st.textContent = 'まだ取り込んでいません。';
+}
+
+$('#siri-url').addEventListener('change', async (e) => {
+  const url = e.target.value.trim();
+  if (url && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) {
+    toast('Google Apps Script のウェブアプリのURLを入れてください');
+    return;
+  }
+  await inbox.setConfig({ url, lastError: null });
+  toast('保存しました');
+  runSync(true);
+});
+
+$('#btn-siri-copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('#siri-key').value);
+    toast('コピーしました');
+  } catch {
+    $('#siri-key').select();
+    toast('長押しでコピーしてください');
+  }
+});
+
+$('#btn-siri-newkey').addEventListener('click', async () => {
+  if (!confirm('合言葉を作り直すと、スクリプトとショートカットの合言葉も貼り直す必要があります。作り直しますか？')) return;
+  await inbox.setConfig({ key: inbox.newKey() });
+  renderSiri();
+});
+
+$('#btn-siri-sync').addEventListener('click', () => runSync(true));
+
+let syncing = false;
+async function runSync(manual = false) {
+  if (syncing) return;
+  syncing = true;
+  try {
+    const r = await inbox.syncInbox(state.categories);
+    if (r === null) {
+      if (manual) toast(navigator.onLine ? '受け箱のURLを先に入れてください' : 'オフラインのため取り込めません');
+    } else if (r.added || r.pending) {
+      toast(`Siriの入力を${r.added}件取り込みました${r.pending ? `（${r.pending}件は要確認）` : ''}`);
+      render();
+    } else if (manual) {
+      toast('新しい入力はありませんでした');
+    }
+  } catch (err) {
+    console.error(err);
+    if (manual) toast(err.message || '取り込めませんでした');
+  } finally {
+    syncing = false;
+    if (state.tab === 'settings') renderSiri();
+  }
 }
 
 async function saveCategoryOrder() {
@@ -566,7 +597,7 @@ $('#btn-export-csv').addEventListener('click', async () => {
   const list = (await db.getAll('expenses')).sort((a, b) => a.date.localeCompare(b.date));
   const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const lines = [['日付', '金額', 'カテゴリ', '店名', 'メモ', '入力方法'].map(q).join(',')];
-  const src = { manual: '手入力', receipt: 'レシート', recurring: '定期支出' };
+  const src = { manual: '手入力', receipt: 'レシート', recurring: '定期支出', siri: 'Siri' };
   for (const x of list) lines.push([x.date, x.amount, catName(x.category), x.store, x.memo, src[x.source] || ''].map(q).join(','));
   const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' });
   saveFile(blob, `kakeibo-${stamp()}.csv`);
@@ -597,6 +628,7 @@ async function init() {
   await loadCategories();
   await applyRecurring();
   render();
+  runSync();
 
   // ブラウザにデータを消さないよう頼む（ホーム画面に追加していると認められやすい）
   if (navigator.storage && navigator.storage.persist) {
@@ -610,6 +642,7 @@ async function init() {
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState === 'visible') {
       if (await applyRecurring()) render();
+      runSync();
     }
   });
 
