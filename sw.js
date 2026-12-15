@@ -1,6 +1,6 @@
 // オフラインでも開けるようにするサービスワーカー。
 // アプリ本体を先にキャッシュしておく。
-const VERSION = 'v1.2.1';
+const VERSION = 'v1.2.2';
 const SHELL = `kakeibo-shell-${VERSION}`;
 const SHELL_FILES = [
   './',
@@ -35,7 +35,8 @@ self.addEventListener('fetch', (e) => {
 
   // アプリ本体：ネットにつながれば最新を取り、つながらなければキャッシュ
   e.respondWith(
-    fetch(e.request)
+    // GitHub Pages は10分間キャッシュさせるので、毎回サーバーに確かめる
+    fetch(e.request, { cache: 'no-cache' })
       .then((res) => {
         if (res.ok) caches.open(SHELL).then((c) => c.put(e.request, res.clone()));
         return res;

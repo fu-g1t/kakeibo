@@ -106,7 +106,8 @@ a { color: var(--accent); }
 
 .sheet-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
 .sheet { background: var(--bg); width: 100%; max-width: 640px; max-height: calc(100% - env(safe-area-inset-top) - 12px); overflow-y: auto; border-radius: 16px 16px 0 0; padding: 0 16px calc(24px + env(safe-area-inset-bottom)); animation: up .22s ease-out; }
-@keyframes up { from { transform: translateY(40px); opacity: 0; } }
+/* 透明から始めると iPhone が入力欄を選べないので、動きだけにする */
+@keyframes up { from { transform: translateY(40px); } }
 .sheet-head { position: sticky; top: 0; background: var(--bg); display: flex; align-items: center; justify-content: space-between; padding: 6px 0; z-index: 1; }
 .sheet-head h2 { font-size: 17px; margin: 0; }
 .field { display: block; background: var(--card); border-radius: 12px; padding: 8px 14px 10px; margin: 10px 0; border: 2px solid transparent; }
