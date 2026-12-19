@@ -129,6 +129,11 @@ a { color: var(--accent); }
 .cat-row button { width: 40px; height: 40px; border-radius: 20px; color: var(--accent); font-size: 18px; }
 .cat-row button:disabled { color: var(--line); }
 .cat-row button.del { color: var(--danger); }
+.rule-row { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--line); padding: 4px 0; }
+.rule-row:first-child { border-top: 0; }
+.rule-store { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 8px 0; }
+.rule-row select { max-width: 40%; font-size: 16px; padding: 6px 4px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
+.rule-row button.del { width: 40px; height: 40px; border-radius: 20px; color: var(--danger); font-size: 18px; }
 
 
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--tab-h) + env(safe-area-inset-bottom) + 12px); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 20px; font-size: 14px; z-index: 40; max-width: 90vw; width: max-content; text-align: center; }
@@ -137,6 +142,7 @@ a { color: var(--accent); }
 .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .pending { background: var(--warn-bg); border-left: 4px solid var(--warn-line); border-radius: 12px; padding: 10px 14px; margin: 12px 0 4px; }
 .pending h2 { font-size: 15px; margin: 0 0 4px; }
+.pending-note { font-size: 13px; color: var(--sub); margin: 0 0 4px; }
 .pending button { display: block; width: 100%; text-align: left; padding: 8px 0; border-top: 1px solid var(--line); min-height: 44px; }
 .pending button:first-of-type { border-top: 0; }
 .pending small { color: var(--sub); margin-left: 6px; }

@@ -4,6 +4,8 @@
  * Siri（ショートカット）から届いた「350円 食費」のような言葉を、このスプレッドシートに一時的にためる。
  * 家計簿アプリを開くと、たまった分を取り込んでから、ここから消す。
  * あわせて、アプリの全データの控え（バックアップ）を「バックアップ」シートに保存する（新しい30件まで）。
+ * Apple Pay（iD・クレジットカード）の支払いも、ショートカットのオートメーションから受け取って受け箱にためる。
+ * お店ごとの費目は「店名ルール」シートに覚えておき、次からは自動で付ける。
  *
  * 使い方：下の KEY に、家計簿アプリの「設定 → Siri連携」に出る合言葉を貼り付けて保存し、
  * 「デプロイ → 新しいデプロイ → ウェブアプリ」（実行ユーザー：自分、アクセス：全員）で公開する。
@@ -11,6 +13,8 @@
 const KEY = 'ここに合言葉を貼り付け';
 
 const SHEET_NAME = '受け箱';
+const RULE_SHEET = '店名ルール';
+const LATER = 'あとで'; // ショートカットのメニューで「あとで」を選んだとき（未分類のまま）
 const BACKUP_SHEET = 'バックアップ';
 const BACKUP_KEEP = 30; // 残すバックアップの数
 const CHUNK = 40000; // 1セルに入れる文字数（上限は5万字）
@@ -21,7 +25,7 @@ function sheet_() {
   let sh = ss.getSheetByName(SHEET_NAME);
   if (!sh) {
     sh = ss.insertSheet(SHEET_NAME);
-    sh.appendRow(['id', '受付日時', '言った言葉']);
+    sh.appendRow(['id', '受付日時', '言った言葉', 'データ']);
     sh.setFrozenRows(1);
   }
   return sh;
@@ -49,6 +53,8 @@ function doPost(e) {
   }
   const key = body.key || (e.parameter && e.parameter.key);
   if (body.action === 'backup') return saveBackup_(key, body);
+  if (body.action === 'pay') return pay_(key, body);
+  if (body.action === 'classify') return classify_(key, body);
   const text = String(body.text || (e.parameter && e.parameter.text) || '').trim();
   if (!checkKey_(key)) return text_('合言葉が違うため記録できませんでした。');
   if (!text) return text_('何も聞き取れませんでした。');
@@ -73,11 +79,18 @@ function doGet(e) {
   if (!checkKey_(p.key)) return json_({ ok: false, error: 'bad key' });
   const sh = sheet_();
   if (p.action === 'list') {
-    const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues() : [];
+    const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues() : [];
     return json_({
       ok: true,
-      items: rows.filter((r) => r[0]).map((r) => ({ id: String(r[0]), at: r[1] instanceof Date ? r[1].toISOString() : String(r[1]), text: String(r[2]) })),
+      items: rows.filter((r) => r[0]).map((r) => ({ id: String(r[0]), at: r[1] instanceof Date ? r[1].toISOString() : String(r[1]), text: String(r[2]), data: data_(sh, r) })),
     });
+  }
+  if (p.action === 'rules') return json_({ ok: true, rules: rules_() });
+  if (p.action === 'setRule') {
+    const merchant = String(p.merchant || '').trim();
+    if (!merchant) return json_({ ok: false, error: 'no merchant' });
+    setRule_(merchant, String(p.category || '').trim());
+    return json_({ ok: true, rules: rules_() });
   }
   if (p.action === 'ack') {
     const ids = new Set(String(p.ids || '').split(',').filter(Boolean));
@@ -122,7 +135,132 @@ function doGet(e) {
     }
     return json_({ ok: false, error: 'not found' });
   }
-  return json_({ ok: true, hello: 'kakeibo', backup: true });
+  return json_({ ok: true, hello: 'kakeibo', backup: true, pay: true });
+}
+
+// ---- Apple Pay（ショートカットの「ウォレット」オートメーション）----
+// 1回目：{action:'pay', amount, merchant, card}
+//   店名ルールがあれば、その費目で記録して「食費 1,200円 を記録しました」と返す。
+//   なければ未分類で記録して「未登録」で始まる返事をする（ショートカットはこれを見てメニューを出す）。
+// 2回目（未登録のときだけ）：{action:'classify', merchant, category}
+//   店名ルールに保存し、受け箱にあるそのお店の未分類の支払いにも費目を付ける。「あとで」なら何もしない。
+
+function data_(sh, row) {
+  if (row.length < 4 || !row[3]) return null;
+  try {
+    return JSON.parse(String(row[3]));
+  } catch (err) {
+    return null;
+  }
+}
+
+function yenOf_(v) {
+  const s = String(v == null ? '' : v).replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[,，\s]/g, '');
+  const m = s.match(/\d+(?:\.\d+)?/);
+  return m ? Math.round(parseFloat(m[0])) : 0;
+}
+
+// 店名の比べ方：全角・半角や大文字・小文字、空白の違いは同じとみなす
+function norm_(s) {
+  return String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function ruleSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(RULE_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(RULE_SHEET);
+    sh.appendRow(['店名', '費目', '更新日時']);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function rules_() {
+  const sh = ruleSheet_();
+  const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues() : [];
+  return rows.filter((r) => r[0] && r[1]).map((r) => ({ merchant: String(r[0]), category: String(r[1]) }));
+}
+
+function findRule_(merchant) {
+  const n = norm_(merchant);
+  if (!n) return null;
+  const r = rules_().find((x) => norm_(x.merchant) === n);
+  return r ? r.category : null;
+}
+
+// category が空なら、そのお店のルールを消す
+function setRule_(merchant, category) {
+  const sh = ruleSheet_();
+  const n = norm_(merchant);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const last = sh.getLastRow();
+    const names = last > 1 ? sh.getRange(2, 1, last - 1, 1).getValues() : [];
+    for (let i = names.length - 1; i >= 0; i--) {
+      if (norm_(names[i][0]) === n) sh.deleteRow(i + 2);
+    }
+    if (category) {
+      const range = sh.getRange(sh.getLastRow() + 1, 1, 1, 3);
+      range.setNumberFormat('@');
+      range.setValues([[merchant, category, new Date().toISOString()]]);
+    }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function pay_(key, body) {
+  if (!checkKey_(key)) return text_('合言葉が違うため記録できませんでした。');
+  const amount = yenOf_(body.amount);
+  const merchant = String(body.merchant || '').trim();
+  const card = String(body.card || '').trim();
+  if (!amount) return text_('金額が読み取れなかったため記録しませんでした。');
+  const category = findRule_(merchant);
+  const data = { type: 'pay', amount, merchant, card, category: category || '' };
+  const label = `Apple Pay ${amount}円 ${merchant}`.trim();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = sheet_();
+    const range = sh.getRange(sh.getLastRow() + 1, 1, 1, 4);
+    range.setNumberFormat('@');
+    range.setValues([[Utilities.getUuid(), new Date().toISOString(), label, JSON.stringify(data)]]);
+  } finally {
+    lock.releaseLock();
+  }
+  if (category) return text_(`${category} ${amount.toLocaleString('ja-JP')}円 を記録しました。`);
+  return text_(`未登録のお店です（${merchant || '店名なし'}）。`);
+}
+
+function classify_(key, body) {
+  if (!checkKey_(key)) return text_('合言葉が違うため記録できませんでした。');
+  const merchant = String(body.merchant || '').trim();
+  const category = String(body.category || '').trim();
+  if (!category || category === LATER) return text_('未分類のまま記録しました。');
+  if (merchant) setRule_(merchant, category);
+  // 受け箱にある、このお店の未分類の支払いに費目を付ける
+  const n = norm_(merchant);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = sheet_();
+    const last = sh.getLastRow();
+    if (last > 1) {
+      const rows = sh.getRange(2, 1, last - 1, 4).getValues();
+      rows.forEach((r, i) => {
+        const d = data_(sh, r);
+        if (d && d.type === 'pay' && !d.category && norm_(d.merchant) === n) {
+          d.category = category;
+          sh.getRange(i + 2, 4).setValue(JSON.stringify(d));
+        }
+      });
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return text_(merchant ? `${category}で記録しました。${merchant}は次から自動で${category}になります。` : `${category}で記録しました。`);
 }
 
 // ---- バックアップ ----

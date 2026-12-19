@@ -3,7 +3,7 @@ import { dueEntries, nextPayDate, ymd } from './recurring.js';
 import * as inbox from './inbox.js';
 import * as backup from './backup.js';
 
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '1.4.0';
 
 const DEFAULT_CATEGORIES = ['食費', '日用品', '交通', '住居', '通信', '娯楽', 'その他'];
 
@@ -26,7 +26,11 @@ const state = {
 
 // ---------- 共通 ----------
 
+const UNCAT = '__uncat'; // 費目がまだ決まっていない Apple Pay の支払い（集計用のしるし）
+const catKey = (x) => (x.uncategorized ? UNCAT : x.category);
+
 function catName(id) {
+  if (id === UNCAT) return '未分類';
   const c = state.categories.find((x) => x.id === id);
   return c ? c.name : '（削除済み）';
 }
@@ -125,8 +129,8 @@ function sortExpenses(list) {
 
 function itemHtml(x) {
   const title = x.store || catName(x.category);
-  const sub = [x.store ? catName(x.category) : null, x.memo].filter(Boolean).join(' ・ ');
-  const badgeText = { recurring: '定期', siri: 'Siri', receipt: 'レシート' }[x.source];
+  const sub = [x.store ? catName(catKey(x)) : null, x.memo].filter(Boolean).join(' ・ ');
+  const badgeText = { recurring: '定期', siri: 'Siri', receipt: 'レシート', pay: 'Apple Pay' }[x.source];
   const badge = badgeText ? `<span class="badge">${badgeText}</span>` : '';
   return `<div class="swipe" data-kind="expense" data-id="${x.id}"><button class="swipe-del" tabindex="-1">削除</button><button class="item" data-edit="${x.id}">
     <div class="item-main"><div class="item-title">${esc(title)}${badge}</div>${sub ? `<div class="item-sub">${esc(sub)}</div>` : ''}</div>
@@ -162,11 +166,19 @@ async function renderHome() {
   $('#home-total').textContent = yen(list.reduce((s, x) => s + x.amount, 0));
   $('#home-list').innerHTML = groupedListHtml(list);
   const pending = await inbox.getPending();
-  $('#home-pending').innerHTML = pending.length
-    ? `<div class="pending"><h2>Siriの入力で金額が分からなかったもの</h2>${pending
-        .map((p) => `<button data-pending="${esc(p.id)}">「${esc(p.text)}」<small>${new Date(p.at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</small></button>`)
-        .join('')}</div>`
-    : '';
+  const uncat = sortExpenses((await db.getAll('expenses')).filter((x) => x.uncategorized));
+  const when = (iso) => new Date(iso).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  $('#home-pending').innerHTML =
+    (uncat.length
+      ? `<div class="pending"><h2>費目が決まっていない Apple Pay の支払い</h2><p class="pending-note">タップして費目を選ぶと、そのお店は次から自動で分類されます。</p>${uncat
+          .map((x) => `<button data-edit="${esc(x.id)}">${esc(x.store || '店名なし')} ${yen(x.amount)}<small>${when(x.createdAt)}</small></button>`)
+          .join('')}</div>`
+      : '') +
+    (pending.length
+      ? `<div class="pending"><h2>Siriの入力で金額が分からなかったもの</h2>${pending
+          .map((p) => `<button data-pending="${esc(p.id)}">「${esc(p.text)}」<small>${when(p.at)}</small></button>`)
+          .join('')}</div>`
+      : '');
 }
 
 $('#home-pending').addEventListener('click', async (e) => {
@@ -194,7 +206,7 @@ async function renderSummary() {
   $('#sum-count').textContent = `${list.length}件`;
 
   const by = new Map();
-  for (const x of list) by.set(x.category, (by.get(x.category) || 0) + x.amount);
+  for (const x of list) by.set(catKey(x), (by.get(catKey(x)) || 0) + x.amount);
   const rows = [...by.entries()].sort((a, b) => b[1] - a[1]);
   const max = rows.length ? rows[0][1] : 0;
   $('#sum-bars').innerHTML = rows.length
@@ -211,7 +223,7 @@ async function renderSummary() {
     : '<p class="empty">この月の支出はまだありません。</p>';
 
   if (state.selectedCat && by.has(state.selectedCat)) {
-    const sel = list.filter((x) => x.category === state.selectedCat);
+    const sel = list.filter((x) => catKey(x) === state.selectedCat);
     $('#sum-detail').innerHTML = `<div class="day-head"><span>${esc(catName(state.selectedCat))}の支出</span><span>${sel.length}件</span></div><div class="group">${sel.map(itemHtml).join('')}</div>`;
   } else {
     $('#sum-detail').innerHTML = rows.length ? '<p class="note center">カテゴリをタップすると、その支出だけを表示します。</p>' : '';
@@ -232,11 +244,11 @@ let editing = null; // 編集中の支出（新規なら source などの初期�
 function openExpense(x) {
   editing = x;
   const isNew = !x.id;
-  $('#expense-title').textContent = isNew ? '支出を入力' : '支出を編集';
+  $('#expense-title').textContent = isNew ? '支出を入力' : x.uncategorized ? '費目を選ぶ' : '支出を編集';
   $('#f-amount').value = x.amount ? x.amount.toLocaleString('ja-JP') : '';
   $('#f-date').value = x.date || todayStr();
   $('#f-memo').value = x.memo || '';
-  renderChips($('#f-cats'), x.category || state.categories[0]?.id);
+  renderChips($('#f-cats'), x.uncategorized ? null : x.category || state.categories[0]?.id);
   $('#f-delete').hidden = isNew && !x.pendingId;
   $('#f-delete').textContent = x.pendingId ? 'このSiriの入力を捨てる' : 'この支出を削除';
   $('#expense-sheet').hidden = false;
@@ -270,6 +282,12 @@ $('#expense-form').addEventListener('submit', async (e) => {
     return;
   }
   const date = $('#f-date').value || todayStr();
+  const category = chipValue($('#f-cats'));
+  if (!category) {
+    toast('カテゴリを選んでください');
+    return;
+  }
+  const before = editing;
   const x = {
     ...editing,
     id: editing.id || uid(),
@@ -277,7 +295,8 @@ $('#expense-form').addEventListener('submit', async (e) => {
     amount,
     store: editing.store || '',
     memo: $('#f-memo').value.trim(),
-    category: chipValue($('#f-cats')),
+    category,
+    uncategorized: false,
     source: editing.source || 'manual',
     createdAt: editing.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -292,6 +311,10 @@ $('#expense-form').addEventListener('submit', async (e) => {
   state.year = y;
   state.month = m;
   toast(`${yen(amount)} を保存しました`);
+  // Apple Pay の支払いで費目を決めた・変えたら、そのお店のルールとして覚える
+  if (x.source === 'pay' && x.store && (before.uncategorized || before.category !== category)) {
+    learnStore(x.store, category);
+  }
   render();
 });
 
@@ -309,6 +332,19 @@ $('#f-delete').addEventListener('click', async () => {
   toast('削除しました');
   render();
 });
+
+async function learnStore(store, categoryId) {
+  const name = catName(categoryId);
+  try {
+    await inbox.setRule(store, name);
+    const n = await inbox.applyRules(state.categories);
+    toast(`「${store}」は次から${name}で記録します${n ? `（ほかの${n}件も${name}にしました）` : ''}`);
+  } catch (err) {
+    console.warn(err);
+    toast(`お店のルールを保存できませんでした：${err.message}`);
+  }
+  render();
+}
 
 $('#btn-manual').addEventListener('click', () => openExpense({ source: 'manual' }));
 
@@ -462,7 +498,64 @@ async function renderSettings() {
   $('#app-version').textContent = APP_VERSION;
   await renderSiri();
   await renderBackup();
+  await renderRules();
 }
+
+function rulesHtml(rules) {
+  if (!rules.length) return '<p class="empty">まだありません。Apple Payで払ったお店の費目を選ぶと、ここに増えていきます。</p>';
+  return rules
+    .slice()
+    .sort((a, b) => a.merchant.localeCompare(b.merchant, 'ja'))
+    .map((r) => {
+      const names = state.categories.map((c) => c.name);
+      if (!names.includes(r.category)) names.push(r.category);
+      return `<div class="rule-row" data-store="${esc(r.merchant)}">
+        <span class="rule-store">${esc(r.merchant)}</span>
+        <select aria-label="${esc(r.merchant)}の費目">${names.map((n) => `<option${n === r.category ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>
+        <button type="button" class="del" data-act="del-rule" aria-label="削除">✕</button>
+      </div>`;
+    })
+    .join('');
+}
+
+let rulesFetched = false;
+async function renderRules() {
+  $('#rule-list').innerHTML = rulesHtml(await inbox.getRules());
+  if (rulesFetched) return;
+  rulesFetched = true; // 設定を開いたら一度だけスプレッドシートから取り直す
+  try {
+    const rules = await inbox.refreshRules();
+    if (state.tab === 'settings') $('#rule-list').innerHTML = rulesHtml(rules);
+  } catch (err) {
+    console.warn('rules', err);
+  }
+}
+
+$('#rule-list').addEventListener('change', async (e) => {
+  if (e.target.tagName !== 'SELECT') return;
+  const store = e.target.closest('.rule-row').dataset.store;
+  try {
+    await inbox.setRule(store, e.target.value);
+    toast(`「${store}」を${e.target.value}にしました`);
+  } catch (err) {
+    toast(err.message);
+  }
+  renderRules();
+});
+
+$('#rule-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act="del-rule"]');
+  if (!b) return;
+  const store = b.closest('.rule-row').dataset.store;
+  if (!confirm(`「${store}」のルールを消しますか？（次に払ったとき、また費目を聞きます）`)) return;
+  try {
+    await inbox.setRule(store, '');
+    toast('消しました');
+  } catch (err) {
+    toast(err.message);
+  }
+  renderRules();
+});
 
 async function renderBackup() {
   const st = await backup.getStatus();
@@ -592,7 +685,7 @@ async function runSync(manual = false) {
     if (r === null) {
       if (manual) toast(navigator.onLine ? '受け箱のURLを先に入れてください' : 'オフラインのため取り込めません');
     } else if (r.added || r.pending) {
-      toast(`Siriの入力を${r.added}件取り込みました${r.pending ? `（${r.pending}件は要確認）` : ''}`);
+      toast(`Siri・Apple Payの記録を${r.added}件取り込みました${r.pending ? `（${r.pending}件は要確認）` : ''}`);
       render();
     } else if (manual) {
       toast('新しい入力はありませんでした');
@@ -638,9 +731,19 @@ $('#cat-list').addEventListener('change', async (e) => {
   const c = state.categories.find((x) => x.id === id);
   const name = e.target.value.trim();
   if (!name) { e.target.value = c.name; return; }
+  const oldName = c.name;
   c.name = name;
   await db.put('categories', c);
   toast('名前を変えました');
+  // 店名ルールは費目の名前で覚えているので、あわせて書き換える
+  const rules = (await inbox.getRules()).filter((r) => r.category === oldName);
+  try {
+    for (const r of rules) await inbox.setRule(r.merchant, name);
+    if (rules.length) toast(`名前を変えました（お店のルール${rules.length}件も変更。ショートカットのメニューの名前も変えてください）`);
+  } catch (err) {
+    toast(`お店のルールを書き換えられませんでした：${err.message}`);
+  }
+  renderRules();
 });
 
 $('#cat-add').addEventListener('submit', async (e) => {
@@ -690,8 +793,8 @@ $('#btn-export-csv').addEventListener('click', async () => {
   const list = (await db.getAll('expenses')).sort((a, b) => a.date.localeCompare(b.date));
   const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const lines = [['日付', '金額', 'カテゴリ', '店名', 'メモ', '入力方法'].map(q).join(',')];
-  const src = { manual: '手入力', receipt: 'レシート', recurring: '定期支出', siri: 'Siri' };
-  for (const x of list) lines.push([x.date, x.amount, catName(x.category), x.store, x.memo, src[x.source] || ''].map(q).join(','));
+  const src = { manual: '手入力', receipt: 'レシート', recurring: '定期支出', siri: 'Siri', pay: 'Apple Pay' };
+  for (const x of list) lines.push([x.date, x.amount, catName(catKey(x)), x.store, x.memo, src[x.source] || ''].map(q).join(','));
   const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' });
   saveFile(blob, `kakeibo-${stamp()}.csv`);
 });
