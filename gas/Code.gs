@@ -141,7 +141,7 @@ function doGet(e) {
 // ---- Apple Pay（ショートカットの「ウォレット」オートメーション）----
 // 1回目：{action:'pay', amount, merchant, card}
 //   店名ルールがあれば、その費目で記録して「食費 1,200円 を記録しました」と返す。
-//   なければ未分類で記録して「未登録」で始まる返事をする（ショートカットはこれを見てメニューを出す）。
+//   なければ未分類で記録して「未登録」とだけ返す（ショートカットはこれを見てメニューを出す）。
 // 2回目（未登録のときだけ）：{action:'classify', merchant, category}
 //   店名ルールに保存し、受け箱にあるそのお店の未分類の支払いにも費目を付ける。「あとで」なら何もしない。
 
@@ -231,7 +231,7 @@ function pay_(key, body) {
     lock.releaseLock();
   }
   if (category) return text_(`${category} ${amount.toLocaleString('ja-JP')}円 を記録しました。`);
-  return text_(`未登録のお店です（${merchant || '店名なし'}）。`);
+  return text_('未登録'); // ショートカットの「if」で「次と等しい：未登録」と比べるので、この一言だけにする
 }
 
 function classify_(key, body) {
