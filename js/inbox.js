@@ -2,6 +2,9 @@
 import * as db from './db.js';
 import { parseSpoken } from './voice.js';
 
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
 export async function getConfig() {
   const c = (await db.get('meta', 'siri'))?.value || {};
   return { url: c.url || '', key: c.key || '', lastSync: c.lastSync || null, lastError: c.lastError || null };
@@ -55,6 +58,30 @@ export async function syncInbox(categories) {
     for (const it of items) {
       const at = new Date(it.at);
       const when = Number.isNaN(at.getTime()) ? new Date() : at;
+      if (it.data && it.data.type === 'pay') {
+        // Apple Pay の支払い（ショートカットの「ウォレット」オートメーションから）
+        const amount = Math.round(Number(it.data.amount)) || 0;
+        if (amount > 0) {
+          const cat = categories.find((c) => c.name === it.data.category);
+          const old = await db.get('expenses', `pay_${it.id}`);
+          if (!old) {
+            await db.put('expenses', {
+              id: `pay_${it.id}`,
+              date: ymd(when),
+              amount,
+              store: String(it.data.merchant || ''),
+              memo: '',
+              category: cat ? cat.id : fallback.id,
+              uncategorized: !cat,
+              card: String(it.data.card || ''),
+              source: 'pay',
+              createdAt: when.toISOString(),
+            });
+          }
+          added++;
+          continue;
+        }
+      }
       const p = parseSpoken(it.text, categories, when);
       if (p.amount) {
         // id を受け箱の id から作るので、二重に取り込んでも重複しない
@@ -76,10 +103,64 @@ export async function syncInbox(categories) {
     }
     await setPending(pending);
     if (items.length) await call(cfg, { action: 'ack', ids: items.map((i) => i.id).join(',') });
+    // 店名ルールを取り直して、未分類の支払いに当てはめる（取り込んだ後にメニューで選んだ分など）
+    try {
+      await refreshRules(cfg);
+      await applyRules(categories);
+    } catch (err) {
+      console.warn('rules', err);
+    }
     await setConfig({ lastSync: new Date().toISOString(), lastError: null });
     return { added, pending: items.length - added };
   } catch (err) {
     await setConfig({ lastError: err.message || String(err) });
     throw err;
   }
+}
+
+// ---- Apple Pay の店名ルール（お店 → 費目の名前）。本体はスプレッドシートの「店名ルール」シート ----
+
+export const normStore = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+
+export async function getRules() {
+  return (await db.get('meta', 'payRules'))?.value || [];
+}
+
+async function saveRules(rules) {
+  if (Array.isArray(rules)) await db.put('meta', { key: 'payRules', value: rules });
+}
+
+// スクリプトが古い（店名ルールに未対応）ときは何もしない
+export async function refreshRules(cfg) {
+  cfg = cfg || (await getConfig());
+  if (!cfg.url || !cfg.key || !navigator.onLine) return getRules();
+  const data = await call(cfg, { action: 'rules' });
+  if (Array.isArray(data.rules)) await saveRules(data.rules);
+  return getRules();
+}
+
+/** お店の費目を決める（categoryName が空ならルールを消す） */
+export async function setRule(merchant, categoryName) {
+  const cfg = await getConfig();
+  if (!cfg.url || !cfg.key) throw new Error('受け箱のURLが設定されていません');
+  const data = await call(cfg, { action: 'setRule', merchant, category: categoryName || '' });
+  if (!Array.isArray(data.rules)) throw new Error('スクリプトが古いようです。手順書のとおり差し替えてください');
+  await saveRules(data.rules);
+}
+
+/** 未分類の Apple Pay の支払いに、店名ルールを当てはめる。当てはめた件数を返す */
+export async function applyRules(categories) {
+  const rules = await getRules();
+  if (!rules.length) return 0;
+  const byStore = new Map(rules.map((r) => [normStore(r.merchant), r.category]));
+  let n = 0;
+  for (const x of await db.getAll('expenses')) {
+    if (!x.uncategorized) continue;
+    const name = byStore.get(normStore(x.store));
+    const cat = name && categories.find((c) => c.name === name);
+    if (!cat) continue;
+    await db.put('expenses', { ...x, category: cat.id, uncategorized: false });
+    n++;
+  }
+  return n;
 }

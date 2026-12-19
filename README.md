@@ -4,6 +4,7 @@
 
 ## できること
 - Siriで「350円 食費」と言って記録（設定は [SIRI.md](SIRI.md)。Googleスプレッドシートを受け箱にして、アプリを開いたときに取り込む）
+- iPhoneのApple Pay（iD・クレジットカード）で払うと、金額と店名を自動で記録。費目はお店ごとに覚え、初めてのお店だけメニューで選ぶ（設定は [SIRI.md](SIRI.md#apple-pay)）
 - 手入力、一覧からの編集・削除
 - カテゴリ（食費・日用品・交通・住居・通信・娯楽・その他。追加・名前変更・並べ替え可）
 - 定期支出（毎月定額）を登録すると、支払日以降にアプリを開いたとき自動で入力
@@ -17,4 +18,4 @@ iPhoneのSafariで公開URLを開き、共有ボタン →「ホーム画面に�
 ## 構成
 - `index.html` / `style.css` / `js/` … アプリ本体（ビルド不要）
 - `sw.js` … オフラインで開けるようにするサービスワーカー
-- `gas/Code.gs` … Siri受け箱用の Google Apps Script
+- `gas/Code.gs` … Siri・Apple Pay の受け箱と店名ルール、バックアップ用の Google Apps Script
