@@ -54,7 +54,6 @@ a { color: var(--accent); }
 .icon-btn:active { background: var(--line); }
 .text-btn { color: var(--accent); font-size: 17px; padding: 8px 4px; min-height: 44px; }
 .text-btn.bold { font-weight: 700; }
-.link-btn { display: block; margin: 4px auto 8px; color: var(--accent); padding: 8px 12px; font-size: 15px; }
 
 .hero { text-align: center; padding: 8px 0 16px; }
 .hero.small { padding: 4px 0 8px; }
@@ -134,7 +133,6 @@ a { color: var(--accent); }
 .rule-store { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 8px 0; }
 .rule-row select { max-width: 40%; font-size: 16px; padding: 6px 4px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
 .rule-row button.del { width: 40px; height: 40px; border-radius: 20px; color: var(--danger); font-size: 18px; }
-
 
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--tab-h) + env(safe-area-inset-bottom) + 12px); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 20px; font-size: 14px; z-index: 40; max-width: 90vw; width: max-content; text-align: center; }
 

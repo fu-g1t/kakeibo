@@ -1,6 +1,6 @@
 // オフラインでも開けるようにするサービスワーカー。
 // アプリ本体を先にキャッシュしておく。
-const VERSION = 'v1.4.0';
+const VERSION = 'v1.4.1';
 const SHELL = `kakeibo-shell-${VERSION}`;
 const SHELL_FILES = [
   './',

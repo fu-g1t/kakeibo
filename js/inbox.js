@@ -1,9 +1,7 @@
 // Siri 受け箱（Google Apps Script）から、たまった入力を取り込む。
 import * as db from './db.js';
+import { ymd } from './recurring.js';
 import { parseSpoken } from './voice.js';
-
-const pad = (n) => String(n).padStart(2, '0');
-const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 export async function getConfig() {
   const c = (await db.get('meta', 'siri'))?.value || {};
@@ -59,7 +57,7 @@ export async function syncInbox(categories) {
       const at = new Date(it.at);
       const when = Number.isNaN(at.getTime()) ? new Date() : at;
       if (it.data && it.data.type === 'pay') {
-        // Apple Pay の支払い（ショートカットの「ウォレット」オートメーションから）
+        // カードの支払い（金額と店名が分かっているもの）
         const amount = Math.round(Number(it.data.amount)) || 0;
         if (amount > 0) {
           const cat = categories.find((c) => c.name === it.data.category);
@@ -118,9 +116,9 @@ export async function syncInbox(categories) {
   }
 }
 
-// ---- Apple Pay の店名ルール（お店 → 費目の名前）。本体はスプレッドシートの「店名ルール」シート ----
+// ---- 店名ルール（お店 → 費目の名前）。本体はスプレッドシートの「店名ルール」シート ----
 
-export const normStore = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+const normStore = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 
 export async function getRules() {
   return (await db.get('meta', 'payRules'))?.value || [];
@@ -148,7 +146,7 @@ export async function setRule(merchant, categoryName) {
   await saveRules(data.rules);
 }
 
-/** 未分類の Apple Pay の支払いに、店名ルールを当てはめる。当てはめた件数を返す */
+/** 未分類のカードの支払いに、店名ルールを当てはめる。当てはめた件数を返す */
 export async function applyRules(categories) {
   const rules = await getRules();
   if (!rules.length) return 0;

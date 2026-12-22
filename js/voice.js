@@ -1,5 +1,6 @@
 // Siri（音声入力）で言った文から 金額・カテゴリ・メモ・日付 を取り出す。
 // 例：「350円 食費」「食費 350円 ランチ」「昨日 交通 1,200円」「1万2千円 住居」
+import { ymd } from './recurring.js';
 
 const KANJI_DIGIT = { 〇: 0, 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 
@@ -39,9 +40,6 @@ function kanjiNumber(str) {
   const n = Math.round(total + rest);
   return Number.isFinite(n) ? n : NaN;
 }
-
-const pad = (n) => String(n).padStart(2, '0');
-const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 /**
  * @param {string} text   音声入力の文字
