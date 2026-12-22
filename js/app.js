@@ -3,7 +3,7 @@ import { dueEntries, nextPayDate, ymd } from './recurring.js';
 import * as inbox from './inbox.js';
 import * as backup from './backup.js';
 
-export const APP_VERSION = '1.4.1';
+export const APP_VERSION = '1.4.2';
 
 const DEFAULT_CATEGORIES = ['食費', '日用品', '交通', '住居', '通信', '娯楽', 'その他'];
 
