@@ -245,13 +245,19 @@ function checkMail() {
   return added;
 }
 
-// 本文の例：
+// 本文の例（Gmailのテキスト版。スクリプトが読むのはこちら）：
+//   ご利用カード：Ａｍａｚｏｎマスター
+//   ◇利用日：2026/12/24 07:59
+//   ◇利用先：セブン－イレブン
+//   ◇利用取引：買物
+//   ◇利用金額：449円
+// HTML版で見える書き方も読む：
 //   Ａｍａｚｏｎマスターについてカードの利用内容をお知らせします。
 //   ご利用日時：2026/12/24 07:59
 //   セブン－イレブン（買物）<タブ>449円
 function parseCardMail_(body, mailDate) {
   const text = String(body).normalize('NFKC').replace(/\r/g, '');
-  const cardM = text.match(/^\s*(.+?)について(?:カードの)?利用内容/m);
+  const cardM = text.match(/ご利用カード\s*[:：]\s*([^\n]+)/) || text.match(/^\s*(.+?)について(?:カードの)?利用内容/m);
   const card = cardM ? cardM[1].trim() : '';
   let at = mailDate instanceof Date ? mailDate : new Date();
   const d = text.match(/利用日時?\s*[:：]\s*(\d{4})\/(\d{1,2})\/(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/);
@@ -260,6 +266,15 @@ function parseCardMail_(body, mailDate) {
     at = new Date(`${d[1]}-${p2(d[2])}-${p2(d[3])}T${p2(d[4] || 12)}:${d[5] || '00'}:00+09:00`);
   }
   const out = [];
+  // 「◇利用先：…」「◇利用金額：…」の形式（1通に1件）
+  const shopM = text.match(/利用先(?:店名)?\s*[:：]\s*([^\n]+)/);
+  const amountM = text.match(/利用金額\s*[:：]\s*([\d,]+)\s*円/);
+  if (amountM) {
+    const amount = yenOf_(amountM[1]);
+    const kindM = text.match(/利用取引\s*[:：]\s*([^\n]+)/);
+    if (amount > 0) out.push({ amount, merchant: shopM ? shopM[1].trim() : '', card, at, kind: kindM ? kindM[1].trim() : '' });
+    return out;
+  }
   // 「店名（買物）  449円」の行。店名にかっこが入っていてもよいよう、最後のかっこを取引の種類とみなす
   // （金額が次の行に分かれていても読む）
   const re = /^[ \t]*([^\n]*\S)[ \t]*\(([^()\n]*)\)\s*([\d,]+)\s*円/gm;
