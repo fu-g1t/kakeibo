@@ -207,8 +207,8 @@ function setRule_(merchant, category) {
 // ---- カードの利用通知メール（Gmail）から記録 ----
 // 三井住友カードの「ご利用のお知らせ【三井住友カード】」メールを読み、受け箱に支払いとして入れる。
 // 別のアドレスから転送されてきたメールも読めるよう、差出人ではなく件名で探し、本文の送信元表記で確かめる。
-const MAIL_QUERY = 'subject:"ご利用のお知らせ" subject:"三井住友カード" newer_than:3d';
-const MAIL_DONE_KEY = 'mailDone'; // 取り込み済みのメールのid（新しい300件）
+const MAIL_QUERY = '(from:statement@vpass.ne.jp OR subject:三井住友カード) newer_than:3d';
+const MAIL_DONE_KEY = 'mailDone2'; // 取り込み済みのメールのid（新しい300件）
 
 // 最初に1回だけ手で実行する：5分ごとに checkMail を動かす設定を作る
 function setupMailTrigger() {
@@ -229,11 +229,13 @@ function checkMail() {
     thread.getMessages().forEach((m) => {
       const id = m.getId();
       if (seen.has(id)) return;
-      seen.add(id);
-      done.push(id);
       const all = `${m.getFrom()}\n${m.getPlainBody() || ''}`.normalize('NFKC');
       if (!/statement@vpass\.ne\.jp/i.test(all)) return; // 三井住友カードからのメールでなければ無視
-      parseCardMail_(m.getPlainBody() || '', m.getDate()).forEach((p) => {
+      const pays = parseCardMail_(m.getPlainBody() || '', m.getDate());
+      if (!pays.length) return; // 読めなかったメールは覚えずにおく（読み方を直したら次回入る）
+      seen.add(id);
+      done.push(id);
+      pays.forEach((p) => {
         recordPay_(p);
         added++;
       });
@@ -259,13 +261,26 @@ function parseCardMail_(body, mailDate) {
   }
   const out = [];
   // 「店名（買物）  449円」の行。店名にかっこが入っていてもよいよう、最後のかっこを取引の種類とみなす
-  const re = /^\s*(.+)\(([^()]*)\)\s*([\d,]+)円\s*$/gm;
+  // （金額が次の行に分かれていても読む）
+  const re = /^[ \t]*([^\n]*\S)[ \t]*\(([^()\n]*)\)\s*([\d,]+)\s*円/gm;
   let m;
   while ((m = re.exec(text))) {
     const amount = yenOf_(m[3]);
     if (amount > 0) out.push({ amount, merchant: m[1].trim(), card, at, kind: m[2].trim() });
   }
   return out;
+}
+
+// うまく取り込めないときの確認用：関数「debugMail」を選んで ▶ 実行し、実行ログを見る（受け箱には何も入れない）
+function debugMail() {
+  const threads = GmailApp.search(MAIL_QUERY, 0, 10);
+  Logger.log(`見つかったメール：${threads.length}件（検索：${MAIL_QUERY}）`);
+  threads.forEach((t) => {
+    t.getMessages().forEach((m) => {
+      const body = m.getPlainBody() || '';
+      Logger.log(`---\n差出人：${m.getFrom()}\n件名：${m.getSubject()}\n読み取り：${JSON.stringify(parseCardMail_(body, m.getDate()))}\n本文の最初：\n${body.slice(0, 400)}`);
+    });
+  });
 }
 
 // 支払いを受け箱に1行入れる（費目は店名ルールで決め、なければ未分類）
