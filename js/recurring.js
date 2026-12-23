@@ -6,7 +6,7 @@ export function ymd(d) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-export function monthKey(y, m) {
+function monthKey(y, m) {
   return `${y}-${pad(m)}`;
 }
 
@@ -15,7 +15,7 @@ function lastDay(y, m) {
 }
 
 // その月の支払日。31日指定で30日までの月なら月末にする。
-export function payDateIn(y, m, day) {
+function payDateIn(y, m, day) {
   return `${y}-${pad(m)}-${pad(Math.min(day, lastDay(y, m)))}`;
 }
 

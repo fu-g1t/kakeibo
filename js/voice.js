@@ -1,18 +1,22 @@
 // Siri（音声入力）で言った文から 金額・カテゴリ・メモ・日付 を取り出す。
 // 例：「350円 食費」「食費 350円 ランチ」「昨日 交通 1,200円」「1万2千円 住居」
+import { ymd } from './recurring.js';
 
 const KANJI_DIGIT = { 〇: 0, 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 
-// よく言いそうな言葉 → カテゴリ名（カテゴリ名そのものは常に優先）
-const ALIASES = {
-  食費: ['食事', 'ご飯', 'ごはん', '昼ごはん', '昼食', 'ランチ', '夕食', '晩ごはん', '朝ごはん', '外食', 'カフェ', 'コーヒー', 'おやつ', '飲み物', 'スーパー', 'コンビニ', '食料品'],
-  日用品: ['日用', '雑貨', '消耗品', 'ドラッグストア', '薬局'],
-  交通: ['交通費', '電車', 'バス', 'タクシー', 'ガソリン', '駐車場', '定期券'],
-  住居: ['家賃', '住宅', '光熱費', '電気', '電気代', 'ガス', 'ガス代', '水道', '水道代'],
-  通信: ['通信費', '携帯', 'スマホ', 'ネット', 'インターネット'],
-  娯楽: ['趣味', '遊び', '映画', 'ゲーム', '本', '書籍', '飲み会'],
-  その他: ['ほか', '他'],
-};
+// よく言いそうな言葉 → カテゴリ（カテゴリ名そのものは常に優先）
+// names は先に書いたものから順に探し、いまあるカテゴリに入れる。
+// same はカテゴリ名の言い換えや聞き間違い。メモには残さない。
+const ALIASES = [
+  { names: ['食費'], same: ['食品'], words: ['食事', 'ご飯', 'ごはん', '昼ごはん', '昼食', 'ランチ', '夕食', '晩ごはん', '朝ごはん', '外食', 'カフェ', 'コーヒー', 'おやつ', '飲み物', 'スーパー', 'コンビニ', '食料品'] },
+  { names: ['日用品'], same: ['日用'], words: ['雑貨', '消耗品', 'ドラッグストア', '薬局'] },
+  { names: ['交通費', '交通'], same: ['交通費', '交通'], words: ['電車', 'バス', 'タクシー', 'ガソリン', '駐車場', '定期券'] },
+  { names: ['光熱費', '住居'], same: ['光熱費'], words: ['電気', '電気代', 'ガス', 'ガス代', '水道', '水道代'] },
+  { names: ['住居'], same: [], words: ['家賃', '住宅'] },
+  { names: ['通信費', '通信'], same: ['通信費', '通信'], words: ['携帯', 'スマホ', 'ネット', 'インターネット'] },
+  { names: ['娯楽'], same: [], words: ['趣味', '遊び', '映画', 'ゲーム', '本', '書籍', '飲み会'] },
+  { names: ['その他'], same: [], words: ['ほか', '他'] },
+];
 
 const toHalf = (s) =>
   s.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[，、。．\s　]+/g, ' ');
@@ -39,9 +43,6 @@ function kanjiNumber(str) {
   const n = Math.round(total + rest);
   return Number.isFinite(n) ? n : NaN;
 }
-
-const pad = (n) => String(n).padStart(2, '0');
-const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 /**
  * @param {string} text   音声入力の文字
@@ -89,16 +90,14 @@ export function parseSpoken(text, categories, now = new Date()) {
   }
   let aliasWord = null;
   if (!category) {
-    outer: for (const [catName, words] of Object.entries(ALIASES)) {
-      const c = categories.find((x) => x.name === catName);
-      if (!c) continue;
-      for (const w of [...words].sort((a, b) => b.length - a.length)) {
-        if (s.includes(w)) {
-          category = c.id;
-          aliasWord = w; // 「ランチ」などはメモにも残す
-          break outer;
-        }
-      }
+    for (const { names, same, words } of ALIASES) {
+      const c = names.map((n) => categories.find((x) => x.name === n)).find(Boolean);
+      const w = c && [...same, ...words].sort((a, b) => b.length - a.length).find((x) => s.includes(x));
+      if (!w) continue;
+      category = c.id;
+      if (!same.includes(w)) aliasWord = w; // 「ランチ」などはメモにも残す
+      s = s.split(' ').filter((t) => !same.includes(t)).join(' ');
+      break;
     }
   }
 

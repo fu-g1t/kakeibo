@@ -1,7 +1,7 @@
 {
   "name": "家計簿",
   "short_name": "家計簿",
-  "description": "レシートを撮って支出を記録する家計簿",
+  "description": "支出だけを記録する家計簿",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",

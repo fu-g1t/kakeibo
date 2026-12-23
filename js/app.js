@@ -3,7 +3,7 @@ import { dueEntries, nextPayDate, ymd } from './recurring.js';
 import * as inbox from './inbox.js';
 import * as backup from './backup.js';
 
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.4.2';
 
 const DEFAULT_CATEGORIES = ['食費', '日用品', '交通', '住居', '通信', '娯楽', 'その他'];
 
@@ -26,7 +26,7 @@ const state = {
 
 // ---------- 共通 ----------
 
-const UNCAT = '__uncat'; // 費目がまだ決まっていない Apple Pay の支払い（集計用のしるし）
+const UNCAT = '__uncat'; // 費目がまだ決まっていないカードの支払い（集計用のしるし）
 const catKey = (x) => (x.uncategorized ? UNCAT : x.category);
 
 function catName(id) {
@@ -130,7 +130,7 @@ function sortExpenses(list) {
 function itemHtml(x) {
   const title = x.store || catName(x.category);
   const sub = [x.store ? catName(catKey(x)) : null, x.memo].filter(Boolean).join(' ・ ');
-  const badgeText = { recurring: '定期', siri: 'Siri', receipt: 'レシート', pay: 'Apple Pay' }[x.source];
+  const badgeText = { recurring: '定期', siri: 'Siri', pay: 'カード' }[x.source];
   const badge = badgeText ? `<span class="badge">${badgeText}</span>` : '';
   return `<div class="swipe" data-kind="expense" data-id="${x.id}"><button class="swipe-del" tabindex="-1">削除</button><button class="item" data-edit="${x.id}">
     <div class="item-main"><div class="item-title">${esc(title)}${badge}</div>${sub ? `<div class="item-sub">${esc(sub)}</div>` : ''}</div>
@@ -170,7 +170,7 @@ async function renderHome() {
   const when = (iso) => new Date(iso).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   $('#home-pending').innerHTML =
     (uncat.length
-      ? `<div class="pending"><h2>費目が決まっていない Apple Pay の支払い</h2><p class="pending-note">タップして費目を選ぶと、そのお店は次から自動で分類されます。</p>${uncat
+      ? `<div class="pending"><h2>費目が決まっていないカードの支払い</h2><p class="pending-note">タップして費目を選ぶと、そのお店は次から自動で分類されます。</p>${uncat
           .map((x) => `<button data-edit="${esc(x.id)}">${esc(x.store || '店名なし')} ${yen(x.amount)}<small>${when(x.createdAt)}</small></button>`)
           .join('')}</div>`
       : '') +
@@ -311,7 +311,7 @@ $('#expense-form').addEventListener('submit', async (e) => {
   state.year = y;
   state.month = m;
   toast(`${yen(amount)} を保存しました`);
-  // Apple Pay の支払いで費目を決めた・変えたら、そのお店のルールとして覚える
+  // カードの支払いで費目を決めた・変えたら、そのお店のルールとして覚える
   if (x.source === 'pay' && x.store && (before.uncategorized || before.category !== category)) {
     learnStore(x.store, category);
   }
@@ -502,7 +502,7 @@ async function renderSettings() {
 }
 
 function rulesHtml(rules) {
-  if (!rules.length) return '<p class="empty">まだありません。Apple Payで払ったお店の費目を選ぶと、ここに増えていきます。</p>';
+  if (!rules.length) return '<p class="empty">まだありません。カードで払ったお店の費目を選ぶと、ここに増えていきます。</p>';
   return rules
     .slice()
     .sort((a, b) => a.merchant.localeCompare(b.merchant, 'ja'))
@@ -685,7 +685,7 @@ async function runSync(manual = false) {
     if (r === null) {
       if (manual) toast(navigator.onLine ? '受け箱のURLを先に入れてください' : 'オフラインのため取り込めません');
     } else if (r.added || r.pending) {
-      toast(`Siri・Apple Payの記録を${r.added}件取り込みました${r.pending ? `（${r.pending}件は要確認）` : ''}`);
+      toast(`記録を${r.added}件取り込みました${r.pending ? `（${r.pending}件は要確認）` : ''}`);
       render();
     } else if (manual) {
       toast('新しい入力はありませんでした');
@@ -739,7 +739,7 @@ $('#cat-list').addEventListener('change', async (e) => {
   const rules = (await inbox.getRules()).filter((r) => r.category === oldName);
   try {
     for (const r of rules) await inbox.setRule(r.merchant, name);
-    if (rules.length) toast(`名前を変えました（お店のルール${rules.length}件も変更。ショートカットのメニューの名前も変えてください）`);
+    if (rules.length) toast(`名前を変えました（お店のルール${rules.length}件も変更）`);
   } catch (err) {
     toast(`お店のルールを書き換えられませんでした：${err.message}`);
   }
@@ -793,7 +793,7 @@ $('#btn-export-csv').addEventListener('click', async () => {
   const list = (await db.getAll('expenses')).sort((a, b) => a.date.localeCompare(b.date));
   const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const lines = [['日付', '金額', 'カテゴリ', '店名', 'メモ', '入力方法'].map(q).join(',')];
-  const src = { manual: '手入力', receipt: 'レシート', recurring: '定期支出', siri: 'Siri', pay: 'Apple Pay' };
+  const src = { manual: '手入力', recurring: '定期支出', siri: 'Siri', pay: 'カード' };
   for (const x of list) lines.push([x.date, x.amount, catName(catKey(x)), x.store, x.memo, src[x.source] || ''].map(q).join(','));
   const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' });
   saveFile(blob, `kakeibo-${stamp()}.csv`);

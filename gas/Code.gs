@@ -4,8 +4,7 @@
  * Siri（ショートカット）から届いた「350円 食費」のような言葉を、このスプレッドシートに一時的にためる。
  * 家計簿アプリを開くと、たまった分を取り込んでから、ここから消す。
  * あわせて、アプリの全データの控え（バックアップ）を「バックアップ」シートに保存する（新しい30件まで）。
- * Apple Pay（iD・クレジットカード）の支払いも、ショートカットのオートメーションから受け取って受け箱にためる。
- * お店ごとの費目は「店名ルール」シートに覚えておき、次からは自動で付ける。
+ * お店ごとの費目は「店名ルール」シートに覚えておく。
  *
  * 使い方：下の KEY に、家計簿アプリの「設定 → Siri連携」に出る合言葉を貼り付けて保存し、
  * 「デプロイ → 新しいデプロイ → ウェブアプリ」（実行ユーザー：自分、アクセス：全員）で公開する。
@@ -14,7 +13,6 @@ const KEY = 'ここに合言葉を貼り付け';
 
 const SHEET_NAME = '受け箱';
 const RULE_SHEET = '店名ルール';
-const LATER = 'あとで'; // ショートカットのメニューで「あとで」を選んだとき（未分類のまま）
 const BACKUP_SHEET = 'バックアップ';
 const BACKUP_KEEP = 30; // 残すバックアップの数
 const CHUNK = 40000; // 1セルに入れる文字数（上限は5万字）
@@ -53,8 +51,6 @@ function doPost(e) {
   }
   const key = body.key || (e.parameter && e.parameter.key);
   if (body.action === 'backup') return saveBackup_(key, body);
-  if (body.action === 'pay') return pay_(key, body);
-  if (body.action === 'classify') return classify_(key, body);
   const text = String(body.text || (e.parameter && e.parameter.text) || '').trim();
   if (!checkKey_(key)) return text_('合言葉が違うため記録できませんでした。');
   if (!text) return text_('何も聞き取れませんでした。');
@@ -135,17 +131,11 @@ function doGet(e) {
     }
     return json_({ ok: false, error: 'not found' });
   }
-  return json_({ ok: true, hello: 'kakeibo', backup: true, pay: true });
+  return json_({ ok: true, hello: 'kakeibo', backup: true });
 }
 
-// ---- Apple Pay（ショートカットの「ウォレット」オートメーション）----
-// 1回目：{action:'pay', amount, merchant, card}
-//   店名ルールがあれば、その費目で記録して「登録済み」と返す。
-//   なければ未分類で記録して「未登録」と返す。
-//   ショートカットは「if テキスト 次と等しい 未登録」でメニューを出す。
-//   （空の返事でも、ショートカットでは「任意の値がある」と判定されてしまうため、空にはしない）
-// 2回目（未登録のときだけ）：{action:'classify', merchant, category}
-//   店名ルールに保存し、受け箱にあるそのお店の未分類の支払いにも費目を付ける。「あとで」なら何もしない。
+// ---- 店名ルール（お店 → 費目）と、支払いデータの読み取り ----
+// findRule_ と yenOf_ は、カードの利用通知メールから記録する機能で使う予定。
 
 function data_(sh, row) {
   if (row.length < 4 || !row[3]) return null;
@@ -213,58 +203,6 @@ function setRule_(merchant, category) {
   }
 }
 
-function pay_(key, body) {
-  if (!checkKey_(key)) return text_('合言葉が違うため記録できませんでした。');
-  const amount = yenOf_(body.amount);
-  const merchant = String(body.merchant || '').trim();
-  const card = String(body.card || '').trim();
-  if (!amount) return text_('金額が読み取れなかったため記録しませんでした。');
-  const category = findRule_(merchant);
-  const data = { type: 'pay', amount, merchant, card, category: category || '' };
-  const label = `Apple Pay ${amount}円 ${merchant}`.trim();
-  const lock = LockService.getScriptLock();
-  lock.waitLock(10000);
-  try {
-    const sh = sheet_();
-    const range = sh.getRange(sh.getLastRow() + 1, 1, 1, 4);
-    range.setNumberFormat('@');
-    range.setValues([[Utilities.getUuid(), new Date().toISOString(), label, JSON.stringify(data)]]);
-  } finally {
-    lock.releaseLock();
-  }
-  if (category) return text_('登録済み');
-  return text_('未登録');
-}
-
-function classify_(key, body) {
-  if (!checkKey_(key)) return text_('合言葉が違うため記録できませんでした。');
-  const merchant = String(body.merchant || '').trim();
-  const category = String(body.category || '').trim();
-  if (!category || category === LATER) return text_('未分類のまま記録しました。');
-  if (merchant) setRule_(merchant, category);
-  // 受け箱にある、このお店の未分類の支払いに費目を付ける
-  const n = norm_(merchant);
-  const lock = LockService.getScriptLock();
-  lock.waitLock(10000);
-  try {
-    const sh = sheet_();
-    const last = sh.getLastRow();
-    if (last > 1) {
-      const rows = sh.getRange(2, 1, last - 1, 4).getValues();
-      rows.forEach((r, i) => {
-        const d = data_(sh, r);
-        if (d && d.type === 'pay' && !d.category && norm_(d.merchant) === n) {
-          d.category = category;
-          sh.getRange(i + 2, 4).setValue(JSON.stringify(d));
-        }
-      });
-    }
-  } finally {
-    lock.releaseLock();
-  }
-  return text_(merchant ? `${category}で記録しました。${merchant}は次から自動で${category}になります。` : `${category}で記録しました。`);
-}
-
 // ---- バックアップ ----
 function backupSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -302,12 +240,13 @@ function saveBackup_(key, body) {
 }
 
 // ---- Siri への返事用のおおまかな読み取り（本番の読み取りはアプリ側の js/voice.js） ----
+// カテゴリ名はアプリの設定に合わせる（返事の言葉だけに使い、記録される費目には影響しない）
 const ALIASES_ = {
-  食費: ['食事', 'ご飯', 'ごはん', '昼ごはん', '昼食', 'ランチ', '夕食', '晩ごはん', '朝ごはん', '外食', 'カフェ', 'コーヒー', 'おやつ', '飲み物', 'スーパー', 'コンビニ', '食料品'],
+  食費: ['食事', 'ご飯', 'ごはん', '昼ごはん', '昼食', 'ランチ', '夕食', '晩ごはん', '朝ごはん', '外食', 'カフェ', 'コーヒー', 'おやつ', '飲み物', 'スーパー', 'コンビニ', '食料品', '食品'],
   日用品: ['日用', '雑貨', '消耗品', 'ドラッグストア', '薬局'],
-  交通: ['交通費', '電車', 'バス', 'タクシー', 'ガソリン', '駐車場', '定期券'],
-  住居: ['家賃', '住宅', '光熱費', '電気', '電気代', 'ガス', 'ガス代', '水道', '水道代'],
-  通信: ['通信費', '携帯', 'スマホ', 'ネット', 'インターネット'],
+  交通費: ['交通', '電車', 'バス', 'タクシー', 'ガソリン', '駐車場', '定期券'],
+  住居: ['家賃', '住宅'],
+  光熱費: ['電気', '電気代', 'ガス', 'ガス代', '水道', '水道代'],
   娯楽: ['趣味', '遊び', '映画', 'ゲーム', '本', '書籍', '飲み会'],
   その他: ['ほか', '他'],
 };
