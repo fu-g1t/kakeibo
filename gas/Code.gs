@@ -5,6 +5,8 @@
  * 家計簿アプリを開くと、たまった分を取り込んでから、ここから消す。
  * あわせて、アプリの全データの控え（バックアップ）を「バックアップ」シートに保存する（新しい30件まで）。
  * お店ごとの費目は「店名ルール」シートに覚えておく。
+ * 三井住友カードの利用通知メール（Gmail）も5分ごとに見て、金額と店名を受け箱に入れる。
+ *   → 最初に1回だけ、上の関数の選択で「setupMailTrigger」を選んで ▶ 実行する（Gmailを読む許可を求められる）。
  *
  * 使い方：下の KEY に、家計簿アプリの「設定 → Siri連携」に出る合言葉を貼り付けて保存し、
  * 「デプロイ → 新しいデプロイ → ウェブアプリ」（実行ユーザー：自分、アクセス：全員）で公開する。
@@ -135,7 +137,6 @@ function doGet(e) {
 }
 
 // ---- 店名ルール（お店 → 費目）と、支払いデータの読み取り ----
-// findRule_ と yenOf_ は、カードの利用通知メールから記録する機能で使う予定。
 
 function data_(sh, row) {
   if (row.length < 4 || !row[3]) return null;
@@ -201,6 +202,88 @@ function setRule_(merchant, category) {
   } finally {
     lock.releaseLock();
   }
+}
+
+// ---- カードの利用通知メール（Gmail）から記録 ----
+// 三井住友カードの「ご利用のお知らせ【三井住友カード】」メールを読み、受け箱に支払いとして入れる。
+// 別のアドレスから転送されてきたメールも読めるよう、差出人ではなく件名で探し、本文の送信元表記で確かめる。
+const MAIL_QUERY = 'subject:"ご利用のお知らせ" subject:"三井住友カード" newer_than:3d';
+const MAIL_DONE_KEY = 'mailDone'; // 取り込み済みのメールのid（新しい300件）
+
+// 最初に1回だけ手で実行する：5分ごとに checkMail を動かす設定を作る
+function setupMailTrigger() {
+  ScriptApp.getProjectTriggers()
+    .filter((t) => t.getHandlerFunction() === 'checkMail')
+    .forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('checkMail').timeBased().everyMinutes(5).create();
+  const n = checkMail();
+  Logger.log(`設定しました。いまあるメールから ${n} 件を受け箱に入れました。`);
+}
+
+function checkMail() {
+  const props = PropertiesService.getScriptProperties();
+  const done = JSON.parse(props.getProperty(MAIL_DONE_KEY) || '[]');
+  const seen = new Set(done);
+  let added = 0;
+  GmailApp.search(MAIL_QUERY, 0, 30).forEach((thread) => {
+    thread.getMessages().forEach((m) => {
+      const id = m.getId();
+      if (seen.has(id)) return;
+      seen.add(id);
+      done.push(id);
+      const all = `${m.getFrom()}\n${m.getPlainBody() || ''}`.normalize('NFKC');
+      if (!/statement@vpass\.ne\.jp/i.test(all)) return; // 三井住友カードからのメールでなければ無視
+      parseCardMail_(m.getPlainBody() || '', m.getDate()).forEach((p) => {
+        recordPay_(p);
+        added++;
+      });
+    });
+  });
+  props.setProperty(MAIL_DONE_KEY, JSON.stringify(done.slice(-300)));
+  return added;
+}
+
+// 本文の例：
+//   Ａｍａｚｏｎマスターについてカードの利用内容をお知らせします。
+//   ご利用日時：2026/12/24 07:59
+//   セブン－イレブン（買物）<タブ>449円
+function parseCardMail_(body, mailDate) {
+  const text = String(body).normalize('NFKC').replace(/\r/g, '');
+  const cardM = text.match(/^\s*(.+?)について(?:カードの)?利用内容/m);
+  const card = cardM ? cardM[1].trim() : '';
+  let at = mailDate instanceof Date ? mailDate : new Date();
+  const d = text.match(/利用日時?\s*[:：]\s*(\d{4})\/(\d{1,2})\/(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/);
+  if (d) {
+    const p2 = (x) => String(x).padStart(2, '0');
+    at = new Date(`${d[1]}-${p2(d[2])}-${p2(d[3])}T${p2(d[4] || 12)}:${d[5] || '00'}:00+09:00`);
+  }
+  const out = [];
+  // 「店名（買物）  449円」の行。店名にかっこが入っていてもよいよう、最後のかっこを取引の種類とみなす
+  const re = /^\s*(.+)\(([^()]*)\)\s*([\d,]+)円\s*$/gm;
+  let m;
+  while ((m = re.exec(text))) {
+    const amount = yenOf_(m[3]);
+    if (amount > 0) out.push({ amount, merchant: m[1].trim(), card, at, kind: m[2].trim() });
+  }
+  return out;
+}
+
+// 支払いを受け箱に1行入れる（費目は店名ルールで決め、なければ未分類）
+function recordPay_(p) {
+  const category = findRule_(p.merchant);
+  const data = { type: 'pay', amount: p.amount, merchant: p.merchant, card: p.card || '', category: category || '' };
+  const at = p.at instanceof Date && !isNaN(p.at) ? p.at : new Date();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = sheet_();
+    const range = sh.getRange(sh.getLastRow() + 1, 1, 1, 4);
+    range.setNumberFormat('@');
+    range.setValues([[Utilities.getUuid(), at.toISOString(), `カード ${p.amount}円 ${p.merchant}`, JSON.stringify(data)]]);
+  } finally {
+    lock.releaseLock();
+  }
+  return category;
 }
 
 // ---- バックアップ ----
